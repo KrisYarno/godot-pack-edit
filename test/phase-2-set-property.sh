@@ -154,13 +154,15 @@ else
   fail "missing property_name → INVALID_VALUE" "got $err raw: $r"
 fi
 
-# Bad variant shape (tagged but unknown __type)
+# Unknown __type tag (well-formed payload, unsupported type) → UNSUPPORTED_TYPE
+# (Distinguished from INVALID_VALUE which is for malformed payloads. P2-19
+# split this so callers can branch on retry vs fail strategies.)
 r=$(send_cmd "set_property" '{"node_path":"/root/Root/TestTarget","property_name":"position","value":{"__type":"BogusType","x":0}}' 11)
 err=$(jq_field "$r" ".error.type")
-if [ "$err" = "INVALID_VALUE" ]; then
-  pass "bad Variant shape → INVALID_VALUE"
+if [ "$err" = "UNSUPPORTED_TYPE" ]; then
+  pass "unknown __type → UNSUPPORTED_TYPE (P2-19)"
 else
-  fail "bad Variant shape → INVALID_VALUE" "got $err raw: $r"
+  fail "unknown __type → UNSUPPORTED_TYPE" "got $err raw: $r"
 fi
 
 "$WRAPPER" quit >/dev/null

@@ -282,13 +282,15 @@ static func reparent_node(args: Dictionary) -> Dictionary:
 				"cannot reparent under self or descendant",
 				{"path": path, "new_parent_path": new_parent_path})
 		walker = walker.get_parent()
+	var auto_reassign_owner = bool(args.get("auto_reassign_owner", true))
 	node.reparent(new_parent)
 	# Owner check: Godot's reparent preserves owner. If the old owner is
 	# no longer an ancestor of the reparented node, the node won't
-	# serialize into this scene. Reset to scene_root when that happens.
+	# serialize into this scene. Default: reset to scene_root. With
+	# auto_reassign_owner=false, caller gets OWNER_UNREACHABLE so they
+	# can decide what to do (e.g., restore the node to the old parent).
 	var owner_reassigned = false
 	if node.owner != scene_root:
-		# Check if owner is reachable from node (ancestor chain)
 		var anc = node.get_parent()
 		var reachable = false
 		while anc != null:
@@ -297,8 +299,17 @@ static func reparent_node(args: Dictionary) -> Dictionary:
 				break
 			anc = anc.get_parent()
 		if not reachable:
-			node.owner = scene_root
-			owner_reassigned = true
+			if auto_reassign_owner:
+				node.owner = scene_root
+				owner_reassigned = true
+			else:
+				return _err("OWNER_UNREACHABLE",
+					"reparent broke owner chain; node.owner is no longer an ancestor",
+					{
+						"path": _node_path(node, scene_root),
+						"old_owner_path": _node_path(node.owner, scene_root) if node.owner != null else "",
+						"hint": "pass auto_reassign_owner=true to auto-recover",
+					})
 	return {
 		"ok": true,
 		"result": {
@@ -343,6 +354,14 @@ static func attach_script(args: Dictionary) -> Dictionary:
 		return _err("SCRIPT_LOAD_FAILED",
 			"loaded resource is not a Script: %s" % script_path,
 			{"script_path": script_path, "class": script.get_class()})
+	# SCRIPT_COMPILE_ERROR: script loaded but has parse/compile issues.
+	# Godot's Script.get_instance_base_type() returns "" when the script
+	# couldn't compile (empty class hierarchy). Distinct from load failure —
+	# the file exists, is a Script, but the engine can't use it.
+	if (script as Script).get_instance_base_type() == "":
+		return _err("SCRIPT_COMPILE_ERROR",
+			"script compiled with errors: %s" % script_path,
+			{"script_path": script_path})
 	# Preserve owner across set_script. In 4.6 this is a no-op (set_script
 	# doesn't touch owner), but the assertion is cheap and catches
 	# regressions if the engine changes behavior.
@@ -407,8 +426,15 @@ static func set_property(args: Dictionary) -> Dictionary:
 
 	var de = Variants.deserialize(value_payload)
 	if not de.ok:
-		return _err("INVALID_VALUE", "deserialize failed: %s" % de.error,
-			{"property_name": prop_name, "value": value_payload})
+		# Propagate UNSUPPORTED_TYPE so callers can distinguish
+		# "bad payload shape" (INVALID_VALUE) from "we don't handle
+		# this type yet" (UNSUPPORTED_TYPE).
+		var err_type = "INVALID_VALUE"
+		if de.get("error", "") == "UNSUPPORTED_TYPE":
+			err_type = "UNSUPPORTED_TYPE"
+		return _err(err_type, "deserialize failed: %s" % de.error,
+			{"property_name": prop_name, "value": value_payload,
+				"inner_detail": de.get("detail", {})})
 	var new_value = de.value
 
 	# Enum coercion (§6.8)
@@ -580,14 +606,18 @@ static func invoke_method(args: Dictionary) -> Dictionary:
 				"reason": "not_in_allowlist",
 			})
 
-	# Deserialize args
+	# Deserialize args (propagate UNSUPPORTED_TYPE vs INVALID_VALUE)
 	var call_args = []
 	for raw_arg in method_args:
 		var de = Variants.deserialize(raw_arg)
 		if not de.ok:
-			return _err("INVALID_VALUE",
+			var err_type = "INVALID_VALUE"
+			if de.get("error", "") == "UNSUPPORTED_TYPE":
+				err_type = "UNSUPPORTED_TYPE"
+			return _err(err_type,
 				"arg deserialize failed: %s" % de.error,
-				{"method": method, "arg": raw_arg})
+				{"method": method, "arg": raw_arg,
+					"inner_detail": de.get("detail", {})})
 		call_args.append(de.value)
 
 	# Invoke

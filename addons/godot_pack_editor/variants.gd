@@ -290,7 +290,15 @@ static func _deserialize_tagged(payload: Dictionary) -> Dictionary:
 			# object reference. Return a placeholder Callable.
 			return _ok(Callable())
 		_:
-			return _err("unknown __type tag: %s" % tname)
+			# UNSUPPORTED_TYPE distinguished from INVALID_VALUE: the
+			# payload is well-formed but names a type we don't handle
+			# yet (or never will — e.g. RID, Signal, Plane). Callers can
+			# branch on error type to decide retry vs fail.
+			return {
+				"ok": false, "value": null,
+				"error": "UNSUPPORTED_TYPE",
+				"detail": {"tag": tname},
+			}
 
 
 # ─── Shorthand parser ─────────────────────────────────────────────────
