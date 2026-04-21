@@ -72,6 +72,27 @@ else
   fail "clone groups" "groups=$groups — $r"
 fi
 
+echo "========== duplicate_scripts=false strips clone's script =========="
+# Source: create a temp node under Root with a script attached, then copy
+# with duplicate_scripts=false. Clone should not have the script.
+r=$(send_cmd "create_node" '{"parent_path":"/root/Root","class_name":"Node3D","name":"ScriptedSrc"}' $SEQ); SEQ=$((SEQ + 1))
+r=$(send_cmd "attach_script" '{"path":"/root/Root/ScriptedSrc","script_path":"res://scripts/test_target.gd"}' $SEQ); SEQ=$((SEQ + 1))
+r=$(send_cmd "copy_node" '{"source_path":"/root/Root/ScriptedSrc","parent_path":"/root/Root","new_name":"StrippedClone","duplicate_scripts":false}' $SEQ); SEQ=$((SEQ + 1))
+strip_created=$(jq_field "$r" "result.created_path")
+if [ -n "$strip_created" ]; then
+  r=$(send_cmd "get_node_info" "{\"node_path\":\"$strip_created\"}" $SEQ); SEQ=$((SEQ + 1))
+  script_path=$(jq_field "$r" "result.script")
+  [ -z "$script_path" ] || [ "$script_path" = "None" ] && pass "duplicate_scripts=false: clone has no script" || fail "duplicate_scripts=false" "clone still has script=$script_path"
+else
+  fail "duplicate_scripts=false setup" "create_path empty — $r"
+fi
+
+echo "========== descendant_count result field =========="
+# Source Enemy1 is a leaf Node3D (no children). descendant_count=0.
+r=$(send_cmd "copy_node" '{"source_path":"/root/Root/Enemy1","parent_path":"/root/Root","new_name":"LeafCopy"}' $SEQ); SEQ=$((SEQ + 1))
+dcount=$(jq_field "$r" "result.descendant_count")
+[ "$dcount" = "0" ] && pass "descendant_count=0 for leaf clone" || fail "descendant_count" "got $dcount — $r"
+
 echo "========== INVALID_OPERATION for source==scene_root =========="
 r=$(send_cmd "copy_node" '{"source_path":"/root/Root","parent_path":"/root/Root"}' $SEQ); SEQ=$((SEQ + 1))
 [ "$(jq_field "$r" "error.type")" = "INVALID_OPERATION" ] && pass "source=scene_root → INVALID_OPERATION" || fail "source=root" "$r"

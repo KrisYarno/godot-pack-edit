@@ -79,6 +79,31 @@ r=$(send_cmd "find_nodes" '{"name_pattern":"Enemy*"}' $SEQ); SEQ=$((SEQ + 1))
 count=$(jq_field "$r" "result.count")
 [ "$count" = "2" ] && pass "name_pattern=Enemy* → 2" || fail "name_pattern" "count=$count — $r"
 
+echo "========== find_nodes class_inherits (engine transitive) =========="
+# Switch to simple_hierarchy.tscn: Root(Node3D) + Player(CharacterBody3D) +
+# Collider(CollisionShape3D) + Mesh(MeshInstance3D). All four inherit
+# Node3D. `class=Node3D` (exact) matches only Root; `class_inherits=Node3D`
+# matches all four.
+r=$(send_cmd "close_scene" '{}' $SEQ); SEQ=$((SEQ + 1))
+sleep 0.2
+r=$(send_cmd "open_scene" '{"path":"res://scenes/simple_hierarchy.tscn"}' $SEQ); SEQ=$((SEQ + 1))
+sleep 0.3
+
+# class=Node3D (exact) → 1 (just Root)
+r=$(send_cmd "find_nodes" '{"class":"Node3D"}' $SEQ); SEQ=$((SEQ + 1))
+count=$(jq_field "$r" "result.count")
+[ "$count" = "1" ] && pass "class=Node3D (exact) → 1 (Root only)" || fail "class=Node3D exact" "count=$count — $r"
+
+# class_inherits=Node3D → 4 (Root + CharacterBody3D + CollisionShape3D + MeshInstance3D)
+r=$(send_cmd "find_nodes" '{"class_inherits":"Node3D"}' $SEQ); SEQ=$((SEQ + 1))
+count=$(jq_field "$r" "result.count")
+[ "$count" = "4" ] && pass "class_inherits=Node3D (transitive) → 4 matches" || fail "class_inherits=Node3D" "count=$count — $r"
+
+# class_inherits=CollisionObject3D → 1 (CharacterBody3D inherits CollisionObject3D)
+r=$(send_cmd "find_nodes" '{"class_inherits":"CollisionObject3D"}' $SEQ); SEQ=$((SEQ + 1))
+count=$(jq_field "$r" "result.count")
+[ "$count" = "1" ] && pass "class_inherits=CollisionObject3D → 1 (Player via CharacterBody3D)" || fail "class_inherits=CollisionObject3D" "count=$count — $r"
+
 echo "========== find_resources =========="
 r=$(send_cmd "close_scene" '{}' $SEQ); SEQ=$((SEQ + 1))
 sleep 0.2

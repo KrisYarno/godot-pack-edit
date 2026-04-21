@@ -67,6 +67,31 @@ else
   fail "list_signals" "$r"
 fi
 
+echo "========== list_signals exact schema =========="
+# Assert the response shape matches design §4 exactly.
+# Fields required: path, signals[{name, args[{name,type}],
+# connections[], external_connection_count}].
+schema_ok=$(printf '%s' "$r" | python -c "import sys,json
+d=json.load(sys.stdin)
+res=d.get('result',{})
+if 'path' not in res or 'signals' not in res:
+    print('FAIL: missing top-level path or signals'); sys.exit(0)
+for s in res['signals']:
+    for key in ('name', 'args', 'connections', 'external_connection_count'):
+        if key not in s:
+            print('FAIL: signal missing field: ' + key); sys.exit(0)
+    if not isinstance(s['args'], list):
+        print('FAIL: signal.args must be list'); sys.exit(0)
+    for a in s['args']:
+        if 'name' not in a or 'type' not in a:
+            print('FAIL: arg missing name/type'); sys.exit(0)
+    if not isinstance(s['connections'], list):
+        print('FAIL: signal.connections must be list'); sys.exit(0)
+    if not isinstance(s['external_connection_count'], int):
+        print('FAIL: external_connection_count must be int'); sys.exit(0)
+print('OK')")
+[ "$schema_ok" = "OK" ] && pass "list_signals schema matches design §4" || fail "schema" "$schema_ok"
+
 echo "========== connect_signal =========="
 # Connect Emitter.fired → Listener._on_emitter_fired
 r=$(send_cmd "connect_signal" '{"source_path":"/root/Root/Emitter","signal_name":"fired","target_path":"/root/Root/Listener","method_name":"_on_emitter_fired"}' $SEQ); SEQ=$((SEQ + 1))

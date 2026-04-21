@@ -19,7 +19,7 @@
 | `check_editor_ready` | — | Same as status, or `EDITOR_NOT_READY` | Readiness gate probe. |
 | `quit` | — | `{quitting: true}` | Triggers `call_deferred("quit")`; editor exits on next frame. |
 
-Four debug probes are also always-allowed: `_debug_variant_rt`, `_debug_suggest`, `_debug_suggest_class`, `_debug_instantiate`, `_debug_mark_dirty`.
+Five debug probes are also always-allowed: `_debug_variant_rt`, `_debug_suggest`, `_debug_suggest_class`, `_debug_instantiate`, `_debug_mark_dirty`.
 
 ---
 

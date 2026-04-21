@@ -78,6 +78,7 @@ godot-pack-edit find-nodes --class-inherits CharacterBody3D --under-path /root/M
 godot-pack-edit find-resources --class WeaponData --path-prefix res://weapons/
 godot-pack-edit list-signals /root/Main/Player
 godot-pack-edit connect-signal /root/Main/Player health_changed /root/Main/UI _on_health_changed
+godot-pack-edit disconnect-signal /root/Main/Player health_changed /root/Main/UI _on_health_changed
 godot-pack-edit copy-node /root/Main/TemplateEnemy /root/Main --new-name Enemy_2
 godot-pack-edit list-global-classes --extends Resource
 godot-pack-edit close-resource res://data/weapon_ak.tres

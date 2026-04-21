@@ -1,6 +1,6 @@
 # godot-pack-edit — web-research factual Q/A
 
-**Source:** `docs/godot-pack-edit-design.md` v2.1 + `docs/godot-pack-edit-dev-plan.md` v2.
+**Source:** `docs/design.md` v2.1 + `docs/dev-plan.md` v2.
 **Method:** validation against official Godot 4.6 XML class docs (authoritative), Godot GitHub issues, community reports.
 **Scope:** factual claims only; not re-reviewing design decisions or sequencing.
 **Date:** 2026-04-20.

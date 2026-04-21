@@ -147,9 +147,8 @@ const Variants = preload("res://addons/godot_pack_editor/variants.gd")
 
 # ─── get_property / get_properties (P1-17) ───────────────────────────
 
-# P2-01: delegate to variants.gd (full 23-type coverage). Retains
-# inline version below marked @deprecated for reference; inspection
-# now uses Variants.serialize() exclusively.
+# Centralized serialize wrapper — all inspection paths funnel through
+# here so a future variant-handling change has one call site to update.
 static func _serialize_variant(value: Variant) -> Dictionary:
 	return Variants.serialize(value)
 

@@ -248,3 +248,68 @@ CRITICAL/HIGH risks. Phase 5 delivers:
 
 Post-Phase-5 status: **godot-pack-edit v1.5 ready for horde-shooter
 consumption.**
+
+---
+
+## Phase 5.1 QA triage (2026-04-21)
+
+Post-ship, three parallel Opus sub-agents (QA, completeness/gaps,
+dead-code) audited the Phase 5 surface. 35 findings returned;
+reality-checked against code before acting. Outcome:
+
+**Code fixes (commit 76a3e31):**
+- F1 `find_resources` path_prefix: reject `..` + non-`res://` prefix
+- F2 `close_resource` path: reject `..` + non-`res://` prefix
+- F3+F4 `batch` parse_error ordering: check nested-batch before
+  args-type; include `raw` hint for non-dict sub
+- F5 `list_signals` returns `external_connection_count` per signal
+- F6 `copy_node` adds `DUPLICATE_USE_INSTANTIATION` for instanced
+  sources (preserves sub-scene linkage)
+- F7 `_recursive_set_owner` stops descending at sub-scene boundaries
+  (no owner rewrite inside instanced children)
+- F11 `invoke_method` emits `requires_save_resource` hint when a
+  sub-resource target has a saved `res://` path (so the LLM knows to
+  call `save_resource`)
+
+**Test coverage fills:**
+- `phase-5-find.sh` +3: `class=Node3D` exact vs `class_inherits=Node3D`
+  transitive vs `class_inherits=CollisionObject3D` (proves engine
+  `is_class` walk)
+- `phase-5-signals.sh` +1: exact-schema assertion over design §4
+  required fields (path, signals[{name, args[{name,type}],
+  connections[], external_connection_count}])
+- `phase-5-copy-node.sh` +2: `duplicate_scripts=false` strips clone's
+  script; leaf-clone `descendant_count=0`
+- `phase-5-misc.sh` +3: `sub_resource_property` pointing at
+  non-Resource field → INVALID_VALUE; global-to-global `extends=WeaponData`
+  finds `StrongWeapon` (new fixture); double-rotation replaces `.1`
+  with fresh content
+
+**Dead code + docs:**
+- Deleted stale `@deprecated` comment in `inspection.gd`
+  (`_walk_scan_by_node_class` is current code)
+- Deleted stale "Minimal open_scene helper" comment in `plugin.gd`
+- Fixed `godot-pack-edit-design.md` → `docs/design.md` refs in
+  `dev-plan.md`, `web-qa.md`
+- Fixed "Four debug probes" → "Five" in `command-reference.md`
+- Added `disconnect-signal` example to README CLI usage
+
+**Skipped (reality-check rejected):**
+- GAP 9 (>100 scan synthetic fixtures): test-fixture only has 5
+  .tres; synthetic mass-fixture generation not worth the cost
+- GAP 14 (hardware-dependent batch timeout test): brittle across
+  machines; informational benchmark already logs throughput
+
+**Updated test totals (59/59 green):**
+
+| Suite | Before | After | New cases |
+|---|---|---|---|
+| phase-5-batch | 10 | 10 | (regression) |
+| phase-5-find | 9 | 12 | +3 class_inherits |
+| phase-5-signals | 10 | 11 | +1 schema |
+| phase-5-cache-lifecycle | 8 | 8 | (regression) |
+| phase-5-copy-node | 6 | 8 | +2 flag+field |
+| phase-5-misc | 7 | 10 | +3 neg+global+rot2 |
+
+Phase 4 stress + Phase 1-3 regression still green. No behavioral
+contract change — strict supersets of the Phase 5 test surface.

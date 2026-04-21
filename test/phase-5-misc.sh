@@ -85,8 +85,39 @@ if [ -f "$USER_DIR/godot-pack-unsupported.jsonl.1" ]; then
   main_size=$(stat -c%s "$LOG_FILE" 2>/dev/null || stat -f%z "$LOG_FILE" 2>/dev/null || echo "?")
   rotated_size=$(stat -c%s "$USER_DIR/godot-pack-unsupported.jsonl.1" 2>/dev/null || stat -f%z "$USER_DIR/godot-pack-unsupported.jsonl.1" 2>/dev/null || echo "?")
   pass "rotation: .1 exists ($rotated_size bytes), main reset ($main_size bytes)"
+  FIRST_ROTATED_HASH=$(python -c "import hashlib, sys
+with open(r'''$USER_DIR_WIN\\godot-pack-unsupported.jsonl.1''','rb') as f:
+    print(hashlib.sha256(f.read()).hexdigest()[:16])" 2>/dev/null || echo "?")
 else
   fail "rotation" ".1 file not found at $USER_DIR/godot-pack-unsupported.jsonl.1"
+  FIRST_ROTATED_HASH="?"
+fi
+
+echo "========== double rotation (.1 replaced with new content) =========="
+# Re-seed main log to >1MB with DIFFERENT content. Trigger another
+# blocked invoke_method → rotation 2 should overwrite .1 with this new
+# content (not leave the original first-rotation .1 intact).
+python -c "
+import pathlib
+p = pathlib.Path(r'''$USER_DIR_WIN''')
+log = p / 'godot-pack-unsupported.jsonl'
+with open(log, 'w') as f:
+    for i in range(15000):
+        f.write('{\"ts\":\"ROUND2\",\"class\":\"Filler2\",\"method\":\"pad2\",\"reason\":\"seed2\"}\n')
+"
+r=$(send_cmd "invoke_method" '{"node_path":"/root/Root/Enemy2","method":"queue_free","args":[]}' $SEQ); SEQ=$((SEQ + 1))
+sleep 0.3
+if [ -f "$USER_DIR/godot-pack-unsupported.jsonl.1" ]; then
+  SECOND_ROTATED_HASH=$(python -c "import hashlib
+with open(r'''$USER_DIR_WIN\\godot-pack-unsupported.jsonl.1''','rb') as f:
+    print(hashlib.sha256(f.read()).hexdigest()[:16])" 2>/dev/null || echo "?")
+  if [ "$SECOND_ROTATED_HASH" != "$FIRST_ROTATED_HASH" ] && [ "$SECOND_ROTATED_HASH" != "?" ]; then
+    pass "double rotation: .1 replaced (first=$FIRST_ROTATED_HASH second=$SECOND_ROTATED_HASH)"
+  else
+    fail "double rotation" "first=$FIRST_ROTATED_HASH second=$SECOND_ROTATED_HASH (expected different)"
+  fi
+else
+  fail "double rotation" ".1 file missing after second rotation"
 fi
 r=$(send_cmd "close_scene" '{}' $SEQ); SEQ=$((SEQ + 1))
 sleep 0.2
@@ -152,6 +183,23 @@ r=$(send_cmd "invoke_method" '{"node_path":"/root/Root/Sync","sub_resource_prope
 # OPERATION_BLOCKED against sub-resource class (SceneReplicationConfig)
 r=$(send_cmd "invoke_method" '{"node_path":"/root/Root/Sync","sub_resource_property":"replication_config","method":"queue_free","args":[]}' $SEQ); SEQ=$((SEQ + 1))
 [ "$(jq_field "$r" "error.type")" = "OPERATION_BLOCKED" ] && pass "queue_free on SceneReplicationConfig → OPERATION_BLOCKED (allowlist vs sub-class)" || fail "sub allowlist" "$r"
+
+# INVALID_VALUE — sub_resource_property resolves to a non-Resource value.
+# `name` is a StringName (not a Resource); confirms the `is Resource`
+# gate at mutation.gd fires.
+r=$(send_cmd "invoke_method" '{"node_path":"/root/Root/Sync","sub_resource_property":"name","method":"add_property","args":[]}' $SEQ); SEQ=$((SEQ + 1))
+etype=$(jq_field "$r" "error.type")
+[ "$etype" = "INVALID_VALUE" ] && pass "sub_resource_property=non-Resource (name) → INVALID_VALUE" || fail "sub non-Resource" "etype=$etype — $r"
+
+echo "========== list_global_classes extends (global-to-global transitive) =========="
+# StrongWeapon extends WeaponData extends Resource. extends=WeaponData
+# must return StrongWeapon (proves user-class → user-class base-chain walk).
+r=$(send_cmd "list_global_classes" '{"extends":"WeaponData"}' $SEQ); SEQ=$((SEQ + 1))
+found=$(printf '%s' "$r" | python -c "import sys,json
+d=json.load(sys.stdin)
+names=[c.get('class','') for c in d.get('result',{}).get('classes',[])]
+print('yes' if 'StrongWeapon' in names else 'no:' + ','.join(names))")
+[ "$found" = "yes" ] && pass "extends=WeaponData returns StrongWeapon (global-to-global walk)" || fail "global-to-global extends" "$found — $r"
 
 r=$(send_cmd "close_scene" '{}' $SEQ); SEQ=$((SEQ + 1))
 sleep 0.2

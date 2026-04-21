@@ -403,10 +403,6 @@ func _route_command(cmd: String, args: Dictionary) -> Dictionary:
 			}
 
 
-# Minimal open_scene helper (Phase 1 testing convenience). Full
-# version with save + verification lands in P2-07. Plugin-side we just
-# call EditorInterface.open_scene_from_path; errors surface via
-# SCENE_NOT_FOUND on missing file.
 func _gate_error(error_type: String, message: String, state_name: String) -> Dictionary:
 	return {
 		"ok": false,

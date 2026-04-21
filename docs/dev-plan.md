@@ -1,6 +1,6 @@
 # godot-pack-edit — dev plan (Phase 1-3)
 
-**Source:** `docs/godot-pack-edit-design.md` v2.
+**Source:** `docs/design.md` v2.
 **Scope:** Detailed work items with effort estimates for MVP (Phase 1-3).
 **Estimation basis:** Solo part-time, realistic (not optimistic). See §0
 for why estimates differ from design doc §11.
