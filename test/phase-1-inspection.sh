@@ -152,8 +152,10 @@ else
 fi
 
 result=$(send_cmd 3 check_editor_ready)
-if echo "$result" | grep -q '"project_open":true' && echo "$result" | grep -q '"plugin_enabled":true'; then
-  pass "check_editor_ready reports open + enabled"
+# Q/A M3: plugin_enabled was removed (tautological). ready_state is the
+# canonical liveness signal; session_dirty lets callers skip get_tree when clean.
+if echo "$result" | grep -q '"project_open":true' && echo "$result" | grep -q '"ready_state":"editor_idle"'; then
+  pass "check_editor_ready reports open + editor_idle"
 else
   fail "check_editor_ready" "result: $result"
 fi

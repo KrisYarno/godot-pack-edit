@@ -293,7 +293,7 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			var state_name = "unknown"
 			if state_machine != null:
 				state_name = state_machine.get_state_name()
-			return InspectionCommands.get_tree(args, state_name)
+			return InspectionCommands.get_tree(args, state_name, session_dirty)
 		"get_node_info":
 			return InspectionCommands.get_node_info(args)
 		"get_property":
@@ -683,8 +683,8 @@ func _cmd_check_editor_ready(_args: Dictionary) -> Dictionary:
 			"project_open": ProjectSettings.has_setting("application/config/name"),
 			"scene_open": scene_root != null,
 			"scanning": scanning,
-			"plugin_enabled": true,  # we're responding, so yes
 			"ready_state": state_name,
+			"session_dirty": session_dirty,
 		},
 	}
 

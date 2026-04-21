@@ -48,7 +48,7 @@ static func _past_deadline(args: Dictionary) -> bool:
 
 # ─── get_tree ─────────────────────────────────────────────────────────
 
-static func get_tree(_args: Dictionary, ready_state: String) -> Dictionary:
+static func get_tree(_args: Dictionary, ready_state: String, session_dirty: bool = false) -> Dictionary:
 	var scene_root = EditorInterface.get_edited_scene_root()
 	if scene_root == null:
 		return _error("SCENE_NOT_OPEN", "no scene currently open in the editor")
@@ -56,7 +56,7 @@ static func get_tree(_args: Dictionary, ready_state: String) -> Dictionary:
 		"ok": true,
 		"result": {
 			"scene_file": scene_root.scene_file_path,
-			"is_dirty": false,  # TODO P2: track via session-dirty flag
+			"is_dirty": session_dirty,
 			"ready_state": ready_state,
 			"root": _serialize_node(scene_root, scene_root),
 		},
