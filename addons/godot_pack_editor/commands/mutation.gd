@@ -335,6 +335,12 @@ static func attach_script(args: Dictionary) -> Dictionary:
 	if not script_path.begins_with("res://"):
 		return _err("INVALID_VALUE", "script_path must start with res://",
 			{"script_path": script_path})
+	# Reject .. segments (Q/A M1 path-traversal defense).
+	for seg in script_path.substr(6).split("/"):
+		if seg == "..":
+			return _err("INVALID_VALUE",
+				"script_path cannot contain .. segments",
+				{"script_path": script_path})
 	var scene_root = EditorInterface.get_edited_scene_root()
 	if scene_root == null:
 		return _err("SCENE_NOT_OPEN", "no scene open")

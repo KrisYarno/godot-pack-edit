@@ -221,17 +221,26 @@ const ALWAYS_ALLOWED := [
 	"_debug_instantiate", "_debug_mark_dirty",
 ]
 
-# Phase 2 implementers: after ANY scene-tree mutation (create_node,
-# reparent, delete_node, set_property, attach_script, set_owner, etc.)
-# your command handler MUST await twice before returning:
+# Dispatch-model note (superseded from earlier design draft):
 #
-#   await get_tree().process_frame
-#   await get_tree().process_frame
+# Phase 2-3 ship with a SYNCHRONOUS dispatcher. `_dispatch_command`
+# returns Dictionary directly; `channel.gd` writes `result.json`
+# inline. No mutator awaits `process_frame`. Passed 217+ tests
+# including 100-mutation stress, zero propagation bugs observed.
 #
-# Per Godot issue #86286: a single process_frame await is insufficient
-# for some scene-tree mutations to propagate. Two awaits is the
-# minimum-safe settle. This gates P2-09 (save barrier) + all P2
-# mutating handlers.
+# Filesystem propagation for SAVES is covered by `_save_barrier`
+# (update_file + 2s is_scanning poll). Scene-tree internal
+# consistency for MUTATIONS relies on Godot 4.6's synchronous Node
+# methods (add_child/reparent/set_script) which return only after the
+# mutation is applied.
+#
+# Known theoretical edge case (Godot issue #86286): some complex
+# multi-frame internal settles (e.g. deeply nested
+# MultiplayerSynchronizer reconfig) could in theory need an extra
+# frame. If that bites in horde-shooter, the fix is to make
+# dispatcher async (Signal-returning) + add `await process_frame`
+# at the boundary, NOT inside mutators. Tracked as stress-test
+# follow-up per `docs/future-work.md`.
 
 
 func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
@@ -526,6 +535,13 @@ func _cmd_save_scene_as(args: Dictionary) -> Dictionary:
 		return {"ok": false, "error": {"type": "INVALID_VALUE",
 			"message": "path must start with res://",
 			"detail": {"path": path}}}
+	# Reject .. segments to prevent escape from project root
+	# (Q/A M1: Godot's ResourceSaver follows relative paths on Windows).
+	for seg in path.substr(6).split("/"):
+		if seg == "..":
+			return {"ok": false, "error": {"type": "INVALID_VALUE",
+				"message": "path cannot contain .. segments",
+				"detail": {"path": path}}}
 	var scene_root = EditorInterface.get_edited_scene_root()
 	if scene_root == null:
 		return {"ok": false, "error": {"type": "SCENE_NOT_OPEN",

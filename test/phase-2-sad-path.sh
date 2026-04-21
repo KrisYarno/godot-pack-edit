@@ -156,6 +156,13 @@ expect "INVALID_VALUE (save_scene_as non-res://)" "INVALID_VALUE" \
 expect "OPERATION_BLOCKED (invoke_method)" "OPERATION_BLOCKED" \
   "invoke_method" '{"node_path":"/root/Root/Player","method":"queue_free","args":[]}' 21
 
+# Q/A M1: path traversal defense
+expect "INVALID_VALUE (save_scene_as ../ traversal)" "INVALID_VALUE" \
+  "save_scene_as" '{"path":"res://../escape.tscn"}' 22
+
+expect "INVALID_VALUE (attach_script ../ traversal)" "INVALID_VALUE" \
+  "attach_script" '{"path":"/root/Root/Player","script_path":"res://../escape.gd"}' 23
+
 "$WRAPPER" quit >/dev/null
 git -C "$REPO_ROOT" checkout -- test-fixture/scenes/ 2>/dev/null || true
 

@@ -55,6 +55,11 @@ static func open_resource(args: Dictionary) -> Dictionary:
 	if not path.begins_with("res://"):
 		return _err("INVALID_VALUE", "path must start with res://",
 			{"path": path})
+	# Reject .. segments (Q/A M1 path-traversal defense).
+	for seg in path.substr(6).split("/"):
+		if seg == "..":
+			return _err("INVALID_VALUE",
+				"path cannot contain .. segments", {"path": path})
 	if not ResourceLoader.exists(path):
 		return _err("RESOURCE_NOT_FOUND", "resource file not found: %s" % path,
 			{"path": path})
@@ -251,6 +256,12 @@ static func create_resource(args: Dictionary) -> Dictionary:
 	if not save_path.begins_with("res://"):
 		return _err("INVALID_VALUE", "save_path must start with res://",
 			{"save_path": save_path})
+	# Reject .. segments (Q/A M1 path-traversal defense).
+	for seg in save_path.substr(6).split("/"):
+		if seg == "..":
+			return _err("INVALID_VALUE",
+				"save_path cannot contain .. segments",
+				{"save_path": save_path})
 
 	var r = Instantiate.instantiate_class(class_name_str)
 	if not r.ok:
