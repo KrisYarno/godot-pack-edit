@@ -11,15 +11,23 @@ state dir root but use distinct subdirectories.
 
 ## Status
 
-**Phase 1-3 complete.** 217+ tests green on Windows 11 + Godot 4.6.2-stable.
+**Phases 1-5 complete.** 146/146 tests green on Windows 11 + Godot 4.6.2-stable.
 
 - **Phase 1** — read-only inspection (`get_tree`, `get_node_info`,
   `get_property`, `list_scenes`, `list_resources`, `list_global_classes`).
 - **Phase 2** — scene editing. 22 WIs; canonicalization gate passed
   with max=0 lines filtered diff on all 8 fixtures.
 - **Phase 3** — resource editing. 6 WIs; full .tres round-trip proven.
+- **Phase 4** — stress harness. 7/7 PASS including 100-mutation stress.
+- **Phase 5** — batch, search, signals, LRU, copy_node, sub-resource
+  invoke, + more. 28 WIs. Opus + codex reviewed before implementation.
+  Shipped 10 new commands. **`batch` throughput: ~77× faster** than
+  sequential wrapper round-trips (observed 100 create_node in 223ms
+  vs ~17s sequential).
 
-See `docs/phase-notes/` for retros on each phase.
+See `docs/phase-notes/` for retros on each phase. Full Phase 5 design
+doc: `docs/phase-5-design.md`. Dev plan: `docs/phase-5-dev-plan.md`.
+Command reference: `docs/command-reference.md`.
 
 ## Install
 
@@ -64,9 +72,27 @@ godot-pack-edit open-resource res://data/weapon_ak.tres
 godot-pack-edit set-resource-property res://data/weapon_ak.tres damage 45
 godot-pack-edit save-resource res://data/weapon_ak.tres
 
+# Phase 5 commands
+godot-pack-edit find-nodes --in-group enemies
+godot-pack-edit find-nodes --class-inherits CharacterBody3D --under-path /root/Main/Spawners
+godot-pack-edit find-resources --class WeaponData --path-prefix res://weapons/
+godot-pack-edit list-signals /root/Main/Player
+godot-pack-edit connect-signal /root/Main/Player health_changed /root/Main/UI _on_health_changed
+godot-pack-edit copy-node /root/Main/TemplateEnemy /root/Main --new-name Enemy_2
+godot-pack-edit list-global-classes --extends Resource
+godot-pack-edit close-resource res://data/weapon_ak.tres
+godot-pack-edit flush-resource-cache
+
+# Batch for speed (~77× faster than sequential)
+godot-pack-edit batch --file batch.json   # where batch.json holds {"commands":[...]}
+
 # Done
 godot-pack-edit quit
 ```
+
+**Deadline convention**: pass `--timeout-ms N` to bound any command.
+The plugin injects `_deadline_ms` (absolute wall-clock) into args;
+batch propagates this unchanged to sub-commands.
 
 ## Usage (from Claude Code)
 

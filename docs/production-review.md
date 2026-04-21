@@ -157,3 +157,96 @@ Follow-up backlog (non-blocking):
 3. Dictionary typed-key/value round-trip
 4. Stress-test harness
 5. SceneReplicationConfig sub-resource access path (Phase 4+ material)
+
+---
+
+## 8. Phase 5 delta (post-ship)
+
+Phase 5 (2026-04-21) added 10 new commands + 1 refactor. All green at
+commit b89c38a. Dev plan v2 (post-Opus + codex review) with 1 CRITICAL
+(batch deadline semantics) + multiple HIGH corrections applied before
+implementation.
+
+### Features shipped
+
+| Feature | WIs | Status |
+|---|---|---|
+| `batch` + absolute-deadline propagation | P5-00, P5-02, P5-03 | **77× throughput vs sequential** |
+| `find_nodes` + `find_resources` | P5-04, P5-05, P5-06 | 6-filter matrix on find_nodes; scanning warning on find_resources |
+| `list_signals` + `connect_signal` + `disconnect_signal` | P5-07, P5-08, P5-09 | Scene-local; `Object.CONNECT_PERSIST` proven via `.tscn` grep |
+| LRU cache + `close_resource` + `flush_resource_cache` + `_debug_resource_cache_state` | P5-10, P5-11, P5-12, P5-13 | MAX=100, MRU promotion, FIFO-of-least-recently-touched eviction |
+| `copy_node` | P5-14, P5-15 | Cycle check, recursive owner reset, Node.duplicate flags |
+| `list_global_classes` `extends` filter | P5-16, P5-17 | Transitive user-to-user + user-to-engine via ClassDB |
+| `unsupported.jsonl` rotation | P5-18, P5-19 | DirAccess.rename main → `.1` at >1MB |
+| `invoke_method` sub_resource_property | P5-20, P5-21 | Allowlist checked against sub-resource class |
+
+### Follow-ups resolved
+
+| Backlog (pre-Phase-5) | Resolution |
+|---|---|
+| LRU eviction for resource cache | **DONE** (P5-10) |
+| Log rotation for unsupported.jsonl | **DONE** (P5-18) |
+| SceneReplicationConfig sub-resource access | **DONE** (P5-20 — invoke_method sub_resource_property) |
+
+### Outstanding backlog (deferred to Phase 6)
+
+1. Dictionary typed-key/value round-trip (needs runtime typed-dict research)
+2. `diff_scene` preview command (GDScript diff impl complexity)
+3. Batch rollback / undo (4-6h refactor; git covers 90% of use case)
+4. Async command model (no current command exceeds 500ms)
+
+### New failure modes hardened
+
+- **Batch deadline escape**: outer `_deadline_ms` propagates unchanged
+  to sub-commands; batch also checks between sub-commands for
+  sub-commands that don't honor `_deadline_ms` (most mutators).
+  Verified in `phase-5-batch.sh` case 9.
+- **Signal target drift**: defense assertion
+  `scene_root.is_ancestor_of(target)` rejects crafted paths that
+  string-match but aren't in the edited scene. Verified in
+  `phase-5-signals.sh` autoload case.
+- **LRU cache corruption**: `_loaded_order` Array kept in sync with
+  `_loaded` Dictionary via `_cache_touch`. Test `paths_mru` probe
+  confirms promotion ordering.
+- **copy_node infinite recursion**: cycle check rejects
+  source-is-ancestor-of-parent with INVALID_PARENT.
+
+### Canonicalization gate (P5-27)
+
+Re-ran P2-06 methodology for the three new mutators against committed
+baselines, with `canonicalize-diff.sh` filter:
+
+| Mutator | Filtered diff lines | Threshold | Status |
+|---|---|---|---|
+| `connect_signal` | 2 | ≤ 3 | ✓ |
+| `copy_node` | 2 | ≤ 10 | ✓ |
+| `invoke_method sub_resource_property` | 3 | ≤ 5 | ✓ |
+
+P2-06 kill-switch gate stands. No canonicalization noise leaked in.
+
+### Test coverage delta
+
+| Suite | Pre-Phase-5 | Post-Phase-5 |
+|---|---|---|
+| Total test count | 100 | **146** |
+| New suites | — | 6 (batch, find, signals, cache, copy, misc, canon) |
+| Extended suites | — | phase-2-sad-path.sh (+3 cases for BATCH_STOPPED, SIGNAL_NOT_FOUND, METHOD_NOT_FOUND) |
+
+### New risks watched
+
+| Risk | Severity | Notes |
+|---|---|---|
+| `find_resources` O(N) scan on large projects | LOW | Response includes `scanned` count + `warning` when > 100; users scope via `path_prefix` |
+| `batch` 1000-cap may not suffice for mass scaffolding | LOW | Users chunk into multiple batches; design doc §10 Q2 decision |
+| `connect_signal` scene-local scope limitation | LOW | Autoload/cross-scene connections require runtime `.connect()` in code, not serialized — documented |
+| `copy_node` of deep subtrees (>500 descendants) | LOW | No hard cap; documented; stress test stays under 20-node subtrees |
+
+### Ship/no-ship verdict (Phase 5)
+
+**SHIP.**
+
+All 28 WIs acceptance-checked. 146/146 tests green. Canonicalization
+gate passes for all new mutators. Regression clean across phase-1 →
+phase-4 (95/95 pre-Phase-5 tests still green). Opus + codex review
+findings applied before implementation. No outstanding CRITICAL or
+HIGH risks.

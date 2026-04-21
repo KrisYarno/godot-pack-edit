@@ -4,9 +4,33 @@ Post-ship analysis. Grounded in the stress-test findings + the
 horde-shooter use case (the eventual consumer). Prioritized by
 real utility, not feature-completeness theatre.
 
+---
+
+## Phase 5 shipped (2026-04-21)
+
+All Tier 1 + 2 items and Tier 3.3 **SHIPPED** in Phase 5. See
+`docs/phase-5-design.md` + `docs/phase-5-dev-plan.md` + the
+`feat(phase-5-*)` commits on master for details.
+
+| Item | Status | Shipped at |
+|---|---|---|
+| 1.1 batch | **SHIPPED** | commit 202e1d6 (P5-02) |
+| 1.2 find_nodes + find_resources | **SHIPPED** | commit 58bb9ea (P5-04, P5-05) |
+| 1.3 signal introspection | **SHIPPED** | commit 58bb9ea (P5-07, P5-08) |
+| 1.4 LRU + close + flush | **SHIPPED** | commit 58bb9ea (P5-10, P5-11, P5-12) |
+| 2.2 copy_node | **SHIPPED** | commit 58bb9ea (P5-14) |
+| 2.3 list_global_classes extends filter | **SHIPPED** | commit 58bb9ea (P5-16) |
+| 2.4 unsupported.jsonl rotation | **SHIPPED** | commit 58bb9ea (P5-18) |
+| 3.3 SceneReplicationConfig sub-resource invocation | **SHIPPED** | commit 58bb9ea (P5-20) |
+
+**Still deferred (Phase 6 candidates):** 2.1 diff_scene, 3.1 undo/redo,
+3.2 Dictionary typed round-trip, 3.4 async commands.
+
+---
+
 ## Tier 1 — High leverage (recommend doing)
 
-### 1.1 Batch mutation command (`batch`)
+### 1.1 Batch mutation command (`batch`) — SHIPPED (P5-02)
 **Why:** stress test measured ~3 cmd/s wall-clock throughput. 100
 mutations takes ~30s. Real horde-shooter scenarios ("scaffold a level
 with 20 enemies, each with 5 property overrides") will be 100+
@@ -28,7 +52,7 @@ Returns array of per-command results. Mutators aggregate into one
 **Effort:** ~2h (dispatcher loop + per-command error aggregation).
 **Impact:** massive speedup on batch-heavy Claude workflows.
 
-### 1.2 `find_nodes` / `find_resources` (search)
+### 1.2 `find_nodes` / `find_resources` (search) — SHIPPED (P5-04, P5-05)
 **Why:** "apply speed=5 to every enemy" is a one-liner today only if
 you know every enemy's path. Otherwise Claude walks the tree manually.
 Adding a search command removes this friction.
@@ -48,7 +72,7 @@ Returns array of matching paths.
 **Effort:** ~1h.
 **Impact:** makes scripted batch edits feasible without manual traversal.
 
-### 1.3 Signal introspection (`list_signals`, `connect_signal`)
+### 1.3 Signal introspection (`list_signals`, `connect_signal`) — SHIPPED (P5-07, P5-08)
 **Why:** Phase 1-3 don't touch signals at all. Horde-shooter's event
 bus pattern (autoload + signal) is core architecture. Claude can't
 currently wire up signals without editing .tscn text directly.
@@ -63,7 +87,7 @@ disconnect_signal {...}
 **Effort:** ~1.5h (EditorInterface + SceneTree APIs).
 **Impact:** unlocks Claude scaffolding complete signal-driven scenes.
 
-### 1.4 LRU eviction for `_loaded` resource cache
+### 1.4 LRU eviction for `_loaded` resource cache — SHIPPED (P5-10, P5-11, P5-12)
 **Why:** documented as carry-forward. Long sessions grow the dict
 unbounded. Low-probability for sprint-loop usage (minutes), but
 inevitable for any long-running Claude session editing a large
@@ -92,7 +116,7 @@ diff_scene {preview_only:true} → {lines_changed, diff_excerpt}
 **Effort:** ~1.5h. Requires save-to-temp infrastructure.
 **Impact:** reduces accidental commits of noisy/unwanted changes.
 
-### 2.2 `copy_node` (subtree clone)
+### 2.2 `copy_node` (subtree clone) — SHIPPED (P5-14)
 **Why:** horde-shooter pattern: duplicate a template enemy node then
 tweak properties. Currently: create_node N times + N set_property +
 N add_to_group. One copy_node collapses that.
@@ -107,7 +131,7 @@ Duplicates the subtree; sets owner = scene_root recursively.
 **Effort:** ~45min.
 **Impact:** cuts 70% of node-creation commands for template-based flows.
 
-### 2.3 `list_global_classes` filter by base class
+### 2.3 `list_global_classes` filter by base class — SHIPPED (P5-16)
 **Why:** currently returns all user + engine classes. "Show me every
 class that extends Resource" or "every script that extends Enemy" is
 common for Claude's "pick the right class_name" decision.
@@ -122,7 +146,7 @@ Filter via ClassDB.is_parent_class / global_class_list base field.
 **Effort:** ~30min.
 **Impact:** sharper instantiate-class decisions.
 
-### 2.4 `unsupported_log_rotate`
+### 2.4 `unsupported_log_rotate` — SHIPPED (P5-18)
 **Why:** documented carry-forward. `user://godot-pack-unsupported.jsonl`
 grows unbounded. Fix: add a max-size guard (1MB default) that renames
 to `.1` and starts fresh.
@@ -154,7 +178,7 @@ resource properties in horde-shooter. Round-trip loses type.
 **Why defer:** works fine for untyped dicts. User can workaround with
 individual properties for the foreseeable future.
 
-### 3.3 SceneReplicationConfig sub-resource invocation
+### 3.3 SceneReplicationConfig sub-resource invocation — SHIPPED (P5-20)
 **Why:** invoke_method's Phase 2 allowlist hints at this but Phase 2
 can't resolve sub-resources from node_path. Users wanting to edit
 replication_config programmatically currently use set_resource_property
