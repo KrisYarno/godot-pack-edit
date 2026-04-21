@@ -130,3 +130,141 @@ static func create_node(args: Dictionary) -> Dictionary:
 		},
 		"dirty": true,
 	}
+
+
+# ─── P2-11: delete_node ────────────────────────────────────────────────
+
+# Removes a node from the scene tree. Rejects root deletion (the scene
+# root is not deletable via this command; to replace it, close_scene
+# and re-create).
+static func delete_node(args: Dictionary) -> Dictionary:
+	var path = str(args.get("path", ""))
+	if path == "":
+		return _err("INVALID_VALUE", "path (String) required")
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+	var node = _resolve_node(path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % path,
+			{"path": path})
+	if node == scene_root:
+		return _err("INVALID_OPERATION",
+			"cannot delete the scene root via delete_node",
+			{"path": path, "root_path": _node_path(scene_root, scene_root)})
+	var parent = node.get_parent()
+	parent.remove_child(node)
+	node.queue_free()
+	return {
+		"ok": true,
+		"result": {"deleted_path": path, "parent_path": _node_path(parent, scene_root)},
+		"dirty": true,
+	}
+
+
+# ─── P2-13: rename_node ────────────────────────────────────────────────
+
+# Changes node.name. Rejects reserved chars up front (same set as
+# create_node). Returns {old_path, new_path, name}.
+static func rename_node(args: Dictionary) -> Dictionary:
+	var path = str(args.get("path", ""))
+	var new_name = str(args.get("name", ""))
+	if path == "" or new_name == "":
+		return _err("INVALID_VALUE", "path + name (Strings) required")
+	if _has_reserved_chars(new_name):
+		return _err("INVALID_NODE_NAME",
+			"name contains reserved char (one of %s)" % ", ".join(RESERVED_NAME_CHARS),
+			{"name": new_name})
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+	var node = _resolve_node(path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % path, {"path": path})
+	var old_path = _node_path(node, scene_root)
+	node.name = new_name
+	return {
+		"ok": true,
+		"result": {
+			"old_path": old_path,
+			"new_path": _node_path(node, scene_root),
+			"name": str(node.name),
+		},
+		"dirty": true,
+	}
+
+
+# ─── P2-15: set_owner (recovery command) ───────────────────────────────
+
+# Reassigns owner. Used to recover from mutators (external to this
+# plugin) that didn't call add_child + set_owner in the correct order.
+# Target path's node gets its owner reset to scene_root.
+static func set_owner(args: Dictionary) -> Dictionary:
+	var path = str(args.get("path", ""))
+	if path == "":
+		return _err("INVALID_VALUE", "path (String) required")
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+	var node = _resolve_node(path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % path, {"path": path})
+	node.owner = scene_root
+	return {
+		"ok": true,
+		"result": {
+			"path": path,
+			"owner_path": _node_path(scene_root, scene_root),
+		},
+		"dirty": true,
+	}
+
+
+# ─── P2-17: add_to_group / remove_from_group ───────────────────────────
+
+static func add_to_group(args: Dictionary) -> Dictionary:
+	var path = str(args.get("path", ""))
+	var group_name = str(args.get("group", ""))
+	if path == "" or group_name == "":
+		return _err("INVALID_VALUE", "path + group (Strings) required")
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+	var node = _resolve_node(path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % path, {"path": path})
+	# `persistent=true` so it serializes to .tscn; design §5.2 targets
+	# editor-time groups, which ARE persistent. Runtime-only groups
+	# (persistent=false) are out of scope for Phase 2.
+	node.add_to_group(group_name, true)
+	return {
+		"ok": true,
+		"result": {"path": path, "groups": node.get_groups()},
+		"dirty": true,
+	}
+
+
+static func remove_from_group(args: Dictionary) -> Dictionary:
+	var path = str(args.get("path", ""))
+	var group_name = str(args.get("group", ""))
+	if path == "" or group_name == "":
+		return _err("INVALID_VALUE", "path + group (Strings) required")
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+	var node = _resolve_node(path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % path, {"path": path})
+	if not node.is_in_group(group_name):
+		# Idempotent: "already not in group" is OK, just report no-op.
+		return {
+			"ok": true,
+			"result": {"path": path, "groups": node.get_groups(), "was_member": false},
+			"dirty": false,
+		}
+	node.remove_from_group(group_name)
+	return {
+		"ok": true,
+		"result": {"path": path, "groups": node.get_groups(), "was_member": true},
+		"dirty": true,
+	}

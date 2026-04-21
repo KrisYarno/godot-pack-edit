@@ -316,6 +316,16 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _cmd_close_scene(args)
 		"create_node":
 			return _dispatch_mutation(MutationCommands.create_node(args))
+		"delete_node":
+			return _dispatch_mutation(MutationCommands.delete_node(args))
+		"rename_node":
+			return _dispatch_mutation(MutationCommands.rename_node(args))
+		"set_owner":
+			return _dispatch_mutation(MutationCommands.set_owner(args))
+		"add_to_group":
+			return _dispatch_mutation(MutationCommands.add_to_group(args))
+		"remove_from_group":
+			return _dispatch_mutation(MutationCommands.remove_from_group(args))
 		_:
 			return {
 				"ok": false,
