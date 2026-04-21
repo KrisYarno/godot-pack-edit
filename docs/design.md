@@ -680,6 +680,23 @@ On failure:
 }
 ```
 
+**Reserved args + JSON nuances (v2.4):**
+
+- `_timeout_ms` (optional int in args): caller-supplied tighter
+  deadline for this command. Clamped to hard ceiling of 10000ms.
+  Handlers that iterate large datasets check `args["_deadline_ms"]`
+  (channel-injected absolute timestamp) and abort with `TIMEOUT` on
+  expiry.
+- Numbers in result.json are **floats** (GDScript 4.6
+  `JSON.parse` coerces all JSON numbers to float). `{"seq":42}`
+  round-trips as `"seq":42.0`. Consumers parsing result envelopes
+  MUST use `int(float(x))` or equivalent; raw string equality on
+  `"seq"` values will not match across wrapper/plugin. The current
+  wrapper's `send_command` handles this transparently.
+- Any other underscore-prefixed keys in args are reserved for
+  future channel-level uses (e.g., `_trace_id`); handlers should
+  ignore them.
+
 **Error types** (Phase 1-3 MVP):
 
 Phase 1:
@@ -1014,21 +1031,33 @@ and README. No enforcement inside the plugin itself.
 
 ### 6.13 Channel cleanup on launch
 
-**Decision:** `launch` cleans stale channel files before writing
-`ready`. Preserves `editor.log` by rotating to `editor.log.1`.
+**Decision (v2.4 updated):** `launch` cleans stale channel files
+before writing `ready`. Ownership of each file is split between
+wrapper and plugin to avoid the race discovered during Phase 1 build
+(see changelog v2.4, drift #1).
 
-Cleanup list:
-- `ready`, `ready.state` — from prior session
-- `heartbeat` — prior
-- `command.json`, `command.processing` — prior
-- `result.json` — prior
+**Wrapper owns** (pre-launch, before spawning Godot):
+- `editor.log` — wrapper redirects Godot's stdout/stderr here via
+  shell `>`; rotates previous session's log to `editor.log.1` before
+  starting a new session. Plugin MUST NOT touch editor.log.
+- `pid` — wrapper writes its own background PID, clears on quit.
 
-**Why:** Stale files actively mislead. Stale `ready` = wrapper
-sends to dead plugin. Stale `heartbeat` = `status` reports
-false-live. None carry diagnostic signal the `editor.log` doesn't.
+**Plugin owns** (on bootstrap, after `_enter_tree` fires):
+- `ready`, `ready.state` — from prior session (stale detection)
+- `heartbeat` — prior (stale detection)
+- `command.json`, `command.processing` — prior (stale mid-flight)
+- `result.json` — prior (stale result)
 
-**Cost:** Lose stale `command.processing` as post-mortem — but
-conversation history + editor.log carry the same info.
+**Why split?** The wrapper's `> "$editor.log"` shell redirection
+holds an open file handle on Windows NTFS while the plugin's
+`DirAccess.rename` tries to move it. That race failed silently
+during Phase 1 build — plugin thought rotation succeeded, wrapper's
+fresh log ended up in the rotated name, diagnostic info was lost.
+Clean ownership split avoids the contention entirely.
+
+**Cost:** Two separate code paths for cleanup (one in each binary).
+Documented here and in wrapper's `cmd_launch` + plugin's
+`_cleanup_stale_channel_files`.
 
 ### 6.14 Error suggestions algorithm
 
@@ -1422,6 +1451,39 @@ estimate due to expanded Phase 2 surface).
 ---
 
 ## Changelog
+
+**v2.4 — 2026-04-20 — post Phase 1 retro**
+
+Five drift amendments from Phase 1 empirical learnings (full
+context: `docs/phase-notes/phase-1-notes.md §4`).
+
+1. **§6.13 channel cleanup:** `editor.log` ownership split between
+   wrapper (owns it — pre-rotates on launch) and plugin (doesn't
+   touch). Fixes silent race discovered during Phase 1 build where
+   plugin's `DirAccess.rename` raced with wrapper's open file handle
+   on Windows NTFS.
+2. **§5.1 command envelope:** added "Reserved args + JSON nuances"
+   subsection documenting `_timeout_ms` reserved arg (caller-supplied
+   tighter deadline) and GDScript `JSON.parse`'s float-coercion of
+   all JSON numbers. Consumers of result.json MUST parse numerically
+   (`int(float(x))`) — string-compare of `seq` won't match.
+3. **§4.1 Phase 1 commands:** `open_scene` MVP shipped in Phase 1 as
+   a testability helper (get_tree otherwise has no way to load a
+   scene). MVP = single `EditorInterface.open_scene_from_path` call
+   + `SCENE_NOT_FOUND` on missing path. Full version with save +
+   post-verify remains P2-07 (supersedes).
+4. **§3.3 plugin.gd structure:** no change from v2.3 — lifecycle
+   hook correction confirmed by 36-case test suite. Documented for
+   completeness.
+5. **Phase 1 test evidence:** `test/phase-1-inspection.sh` — all 36
+   cases pass on Godot 4.6.2-stable Windows. Cold-launch → editor_idle
+   measured at 7s against 8-scene fixture (well inside 60s budget).
+   Wrapper round-trip median ~350-470ms (bash subprocess overhead
+   dominant; plugin-side handler time 1-5ms per §5.1 duration_ms).
+
+Open items from retro (§9 of phase-1-notes.md):
+- dev-plan.md changelog append noting Phase 1 completion + actuals
+- Phase 2 go/no-go decision (queued for user after Q/A agent pass)
 
 **v2.3 — 2026-04-20 — post P1-02 empirical plugin lifecycle fix**
 
