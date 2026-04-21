@@ -198,6 +198,7 @@ func _on_state_transition(new_state: int) -> void:
 const InspectionCommands = preload("res://addons/godot_pack_editor/commands/inspection.gd")
 const Variants = preload("res://addons/godot_pack_editor/variants.gd")
 const Suggester = preload("res://addons/godot_pack_editor/suggester.gd")
+const Instantiate = preload("res://addons/godot_pack_editor/instantiate.gd")
 
 # Commands that are safe to run at any lifecycle state. Everything
 # else is gated on editor_idle + non-scanning (P1-20).
@@ -287,6 +288,8 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _cmd_debug_suggest(args)
 		"_debug_suggest_class":
 			return _cmd_debug_suggest_class(args)
+		"_debug_instantiate":
+			return _cmd_debug_instantiate(args)
 		_:
 			return {
 				"ok": false,
@@ -358,6 +361,35 @@ func _cmd_debug_suggest_class(args: Dictionary) -> Dictionary:
 	return {"ok": true, "result": {
 		"suggestions": Suggester.suggest_class(query),
 	}}
+
+
+func _cmd_debug_instantiate(args: Dictionary) -> Dictionary:
+	# P2-02 instantiate probe. Returns typeof + class of the
+	# resulting object; does NOT keep the instance alive (create_node
+	# P2-10 will use the helper for real). For Object returns,
+	# reports result.value.get_class().
+	var class_name_str = str(args.get("class_name", ""))
+	var r = Instantiate.instantiate_class(class_name_str)
+	if not r.ok:
+		return {"ok": false, "error": {
+			"type": r.error,
+			"message": "instantiate failed: %s" % class_name_str,
+			"detail": r.get("detail", {"suggestions": r.get("suggestions", [])}),
+		}}
+	var inst = r.value
+	var out = {
+		"typeof": typeof(inst),
+		"class": inst.get_class() if inst != null else "",
+	}
+	# If Resource-ish, also report script-driven user class name.
+	if inst is Resource:
+		var script = (inst as Resource).get_script()
+		if script != null:
+			out["script_path"] = script.resource_path
+	if inst is Node:
+		# Free immediately — don't leak into scene tree.
+		inst.free()
+	return {"ok": true, "result": out}
 
 
 func _cmd_open_scene_minimal(args: Dictionary) -> Dictionary:
