@@ -163,6 +163,24 @@ expect "INVALID_VALUE (save_scene_as ../ traversal)" "INVALID_VALUE" \
 expect "INVALID_VALUE (attach_script ../ traversal)" "INVALID_VALUE" \
   "attach_script" '{"path":"/root/Root/Player","script_path":"res://../escape.gd"}' 23
 
+echo ""
+echo "========== Phase 5 error types (P5-23) =========="
+
+# BATCH_STOPPED — sub-command fails with stop_on_error=true (default)
+expect "BATCH_STOPPED (mid-batch failure)" "BATCH_STOPPED" \
+  "batch" '{"commands":[{"cmd":"create_node","args":{"parent_path":"/root/Root","class_name":"Node3D","name":"BatchA"}},{"cmd":"delete_node","args":{"path":"/root/Root/NoSuchNode"}}]}' 30
+
+# SIGNAL_NOT_FOUND — source has no such signal. Requires a fresh scene
+# with signals enabled (with_signals.tscn fixture); switch context.
+r=$(send_cmd "open_scene" '{"path":"res://scenes/with_signals.tscn"}' 31)
+sleep 0.3
+
+expect "SIGNAL_NOT_FOUND (nonexistent signal)" "SIGNAL_NOT_FOUND" \
+  "connect_signal" '{"source_path":"/root/Root/Emitter","signal_name":"nosuch_signal","target_path":"/root/Root/Listener","method_name":"_on_ready"}' 32
+
+expect "METHOD_NOT_FOUND (nonexistent method w/ suggestions)" "METHOD_NOT_FOUND" \
+  "connect_signal" '{"source_path":"/root/Root/Emitter","signal_name":"fired","target_path":"/root/Root/Listener","method_name":"_on_foo_bar"}' 33
+
 "$WRAPPER" quit >/dev/null
 git -C "$REPO_ROOT" checkout -- test-fixture/scenes/ 2>/dev/null || true
 
