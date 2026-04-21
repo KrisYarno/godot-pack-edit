@@ -221,6 +221,11 @@ const ALWAYS_ALLOWED := [
 	"_debug_instantiate", "_debug_mark_dirty",
 ]
 
+# P5-02: maximum sub-commands per batch. Prevents oversized result.json
+# payloads and bounds timeout risk. 1000 is comfortably above
+# real-world workflows (scaffold level: 20 enemies × 5 properties = 100).
+const MAX_BATCH_SIZE := 1000
+
 # Dispatch-model note (superseded from earlier design draft):
 #
 # Phase 2-3 ship with a SYNCHRONOUS dispatcher. `_dispatch_command`
@@ -285,6 +290,8 @@ func _route_command(cmd: String, args: Dictionary) -> Dictionary:
 	# P5-00 so `batch` can re-enter the dispatcher for sub-commands
 	# without re-running the outer gate.
 	match cmd:
+		"batch":
+			return _cmd_batch(args)
 		"ping":
 			return {
 				"ok": true,
@@ -483,6 +490,144 @@ func _mark_dirty() -> void:
 	# actually write; when clear, save_scene no-ops. Flipped back
 	# to false inside _cmd_save_scene after a successful save.
 	session_dirty = true
+
+
+# P5-02: batch command. Executes an array of sub-commands through the
+# post-gate router (_route_command) without re-running the outer gate
+# per sub-command. Absolute-deadline semantics: outer args._deadline_ms
+# (already injected by channel.gd) is passed UNCHANGED to each
+# sub-command. Between sub-commands we also check the deadline ourselves
+# so sub-commands that don't honor _deadline_ms (most mutators) are
+# still bounded at batch granularity.
+func _cmd_batch(args: Dictionary) -> Dictionary:
+	var cmds = args.get("commands", null)
+	if typeof(cmds) != TYPE_ARRAY:
+		return {"ok": false, "error": {
+			"type": "INVALID_VALUE",
+			"message": "commands (Array) required",
+			"detail": {"got_type": typeof(cmds)},
+		}}
+	if cmds.size() == 0:
+		return {"ok": false, "error": {
+			"type": "INVALID_VALUE",
+			"message": "commands array cannot be empty",
+			"detail": {},
+		}}
+	if cmds.size() > MAX_BATCH_SIZE:
+		return {"ok": false, "error": {
+			"type": "INVALID_VALUE",
+			"message": "batch size %d exceeds MAX_BATCH_SIZE=%d" % [cmds.size(), MAX_BATCH_SIZE],
+			"detail": {"size": cmds.size(), "max": MAX_BATCH_SIZE},
+		}}
+	var stop_on_error = bool(args.get("stop_on_error", true))
+	# Outer absolute deadline — treat 0 as "no deadline".
+	var outer_deadline = int(args.get("_deadline_ms", 0))
+	var start_ms = Time.get_ticks_msec()
+	var results: Array = []
+	var succeeded = 0
+	var failed = 0
+
+	for i in range(cmds.size()):
+		# Pre-subcommand deadline check — catches runaways of
+		# sub-commands that don't honor _deadline_ms themselves.
+		if outer_deadline > 0 and Time.get_ticks_msec() > outer_deadline:
+			return {"ok": false, "error": {
+				"type": "TIMEOUT",
+				"message": "batch exceeded _deadline_ms at sub-command %d" % i,
+				"detail": {
+					"stopped_index": i,
+					"completed": i,
+					"partial_results": results,
+					"deadline_ms": outer_deadline,
+				},
+			}}
+
+		var sub = cmds[i]
+		var sub_cmd = ""
+		var sub_args: Dictionary = {}
+		var parse_error: Dictionary = {}
+
+		if typeof(sub) != TYPE_DICTIONARY:
+			parse_error = {"ok": false, "error": {
+				"type": "INVALID_VALUE",
+				"message": "sub-command at index %d must be an object" % i,
+				"detail": {"got_type": typeof(sub)},
+			}}
+		else:
+			sub_cmd = str(sub.get("cmd", ""))
+			var sa = sub.get("args", {})
+			if typeof(sa) != TYPE_DICTIONARY:
+				parse_error = {"ok": false, "error": {
+					"type": "INVALID_VALUE",
+					"message": "sub-command %d args must be object" % i,
+					"detail": {"got_type": typeof(sa)},
+				}}
+			else:
+				sub_args = sa.duplicate(true)
+			# Reject nested batch (simplifies error aggregation +
+			# prevents recursion surprises).
+			if parse_error.is_empty() and sub_cmd == "batch":
+				parse_error = {"ok": false, "error": {
+					"type": "INVALID_VALUE",
+					"message": "nested batch not allowed at index %d" % i,
+					"detail": {},
+				}}
+
+		var r: Dictionary
+		if not parse_error.is_empty():
+			r = parse_error
+		else:
+			# Propagate outer absolute deadline to sub-command so
+			# cooperative-timeout handlers (find_nodes, walk-based
+			# commands) can honor it.
+			if outer_deadline > 0 and not sub_args.has("_deadline_ms"):
+				sub_args["_deadline_ms"] = outer_deadline
+			r = _route_command(sub_cmd, sub_args)
+
+		# Enrich sub-result with index + cmd for robust caller parsing.
+		var enriched: Dictionary = r.duplicate(true)
+		enriched["index"] = i
+		enriched["cmd"] = sub_cmd
+		results.append(enriched)
+
+		if r.get("ok", false):
+			succeeded += 1
+			# Mutator side-effect: if the sub-command returned
+			# dirty=true, flip session_dirty here (sub-commands bypass
+			# _dispatch_mutation when called via _route_command directly
+			# — _route_command's _dispatch_mutation wrapper already ran
+			# for each mutator, so dirty is already handled. Nothing
+			# extra to do here.)
+		else:
+			failed += 1
+			if stop_on_error:
+				return _batch_stopped(i, r, results)
+
+	return {"ok": true, "result": {
+		"total": cmds.size(),
+		"succeeded": succeeded,
+		"failed": failed,
+		"results": results,
+		"duration_ms": Time.get_ticks_msec() - start_ms,
+	}}
+
+
+# BATCH_STOPPED error helper (distinct from TIMEOUT). `partial_results`
+# INCLUDES the failing item so callers see the exact inner error
+# structure by index.
+func _batch_stopped(failed_index: int, inner_result: Dictionary,
+		partial: Array) -> Dictionary:
+	var inner_err = inner_result.get("error", {})
+	var inner_type = str(inner_err.get("type", "UNKNOWN"))
+	return {"ok": false, "error": {
+		"type": "BATCH_STOPPED",
+		"message": "sub-command %d failed: %s" % [failed_index, inner_type],
+		"detail": {
+			"failed_index": failed_index,
+			"inner_error": inner_err,
+			"partial_results": partial,
+		},
+	}}
 
 
 # P2-10 dispatch glue for commands/mutation.gd. Mutators return the
