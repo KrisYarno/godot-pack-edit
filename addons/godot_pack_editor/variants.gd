@@ -245,11 +245,22 @@ static func _deserialize_tagged(payload: Dictionary) -> Dictionary:
 		"Array":
 			return _deserialize_array_tagged(payload)
 		"PackedStringArray":
-			return _ok(PackedStringArray(payload.get("values", [])))
+			var vs = payload.get("values", [])
+			if not _all_of_type(vs, TYPE_STRING):
+				return _err("PackedStringArray values must all be String")
+			return _ok(PackedStringArray(vs))
 		"PackedInt32Array":
-			return _ok(PackedInt32Array(payload.get("values", [])))
+			var vi = payload.get("values", [])
+			# Accept int OR integer-valued float (JSON parse coerces
+			# all numbers to float per v2.4 §5.1).
+			if not _all_numeric(vi):
+				return _err("PackedInt32Array values must all be numeric")
+			return _ok(PackedInt32Array(vi))
 		"PackedFloat32Array":
-			return _ok(PackedFloat32Array(payload.get("values", [])))
+			var vf = payload.get("values", [])
+			if not _all_numeric(vf):
+				return _err("PackedFloat32Array values must all be numeric")
+			return _ok(PackedFloat32Array(vf))
 		"PackedVector2Array":
 			var out = PackedVector2Array()
 			for entry in payload.get("values", []):
@@ -369,15 +380,55 @@ static func _serialize_array(a: Array) -> Dictionary:
 	for v in a:
 		var s = serialize(v)
 		elems.append(s.value)
-	# Element type hint (§5.3) — best-effort from first element
+	# Element type hint (§5.3). Prefer the Array's declared typed
+	# class (set via Array[WeaponData] syntax); fall back to first
+	# element sniff for untyped Arrays (Q/A finding M7 — first-element
+	# sniff is misleading for heterogeneous arrays + loses type on
+	# empty typed arrays).
 	var element_type = "Variant"
-	if a.size() > 0:
-		var first = serialize(a[0])
-		element_type = first.type
+	if a.is_typed():
+		var class_name_str = a.get_typed_class_name()
+		if class_name_str != "":
+			element_type = str(class_name_str)
+		else:
+			# Built-in type (int, float, String, Vector3, etc.) —
+			# map from typed builtin enum value to our string tag.
+			var tb = a.get_typed_builtin()
+			element_type = _type_name(tb)
+	elif a.size() > 0:
+		element_type = serialize(a[0]).type
 	return {"type": "Array", "value": _tag("Array", {
 		"element_type": element_type,
 		"values": elems,
 	})}
+
+
+# Map TYPE_* enum to the serializer's type-tag string. Only
+# covers the subset serialize() emits; returns "Variant" for gaps.
+static func _type_name(t: int) -> String:
+	match t:
+		TYPE_BOOL: return "bool"
+		TYPE_INT: return "int"
+		TYPE_FLOAT: return "float"
+		TYPE_STRING: return "String"
+		TYPE_STRING_NAME: return "StringName"
+		TYPE_VECTOR2: return "Vector2"
+		TYPE_VECTOR2I: return "Vector2i"
+		TYPE_VECTOR3: return "Vector3"
+		TYPE_VECTOR3I: return "Vector3i"
+		TYPE_VECTOR4: return "Vector4"
+		TYPE_COLOR: return "Color"
+		TYPE_RECT2: return "Rect2"
+		TYPE_AABB: return "AABB"
+		TYPE_TRANSFORM2D: return "Transform2D"
+		TYPE_TRANSFORM3D: return "Transform3D"
+		TYPE_BASIS: return "Basis"
+		TYPE_QUATERNION: return "Quaternion"
+		TYPE_NODE_PATH: return "NodePath"
+		TYPE_DICTIONARY: return "Dictionary"
+		TYPE_ARRAY: return "Array"
+		TYPE_OBJECT: return "Resource"  # best-effort — Resource is the common case
+		_: return "Variant"
 
 
 static func _deserialize_dict_tagged(payload: Dictionary) -> Dictionary:
@@ -445,10 +496,32 @@ static func _array_map(arr, fn: Callable) -> Array:
 	return out
 
 static func _num(v: Variant) -> float:
-	# Coerce to float (handles JSON int, float, and coercible strings)
-	if typeof(v) == TYPE_STRING:
-		return float(v)
+	# Coerce numeric Variant to float. Accepts int/float only —
+	# non-numeric input returns 0.0 via float() fallback. We do NOT
+	# accept strings here (Q/A finding M10): JSON payloads already
+	# parse numbers to float, so a string value in a numeric slot
+	# indicates a client bug worth surfacing rather than silently
+	# zero'ing.
 	return float(v)
+
+
+# All elements are TYPE_STRING (for PackedStringArray validation).
+static func _all_of_type(arr: Array, t: int) -> bool:
+	for v in arr:
+		if typeof(v) != t:
+			return false
+	return true
+
+
+# All elements are numeric (TYPE_INT or TYPE_FLOAT). Used for
+# PackedInt32/Float32Array to reject silent Godot-side coercion
+# of strings/nulls/dicts to 0 (Q/A finding M9).
+static func _all_numeric(arr: Array) -> bool:
+	for v in arr:
+		var t = typeof(v)
+		if t != TYPE_INT and t != TYPE_FLOAT:
+			return false
+	return true
 
 
 # ─── Result helpers ───────────────────────────────────────────────────

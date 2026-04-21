@@ -138,6 +138,16 @@ rt "NodePath"  '{"__type":"NodePath","path":"Player/Collider"}'         22
 rt "StringName" '{"__type":"StringName","value":"hello"}'               23
 
 echo ""
+echo "========== Tagged matrices / transforms =========="
+# Transform2D: serializer emits {origin, x, y} where x/y are Vector2 basis
+# columns. Plan §5.3 requires this round-trips.
+rt "Transform2D" '{"__type":"Transform2D","origin":{"__type":"Vector2","x":5.0,"y":6.0},"x":{"__type":"Vector2","x":1.0,"y":0.0},"y":{"__type":"Vector2","x":0.0,"y":1.0}}'   24
+# Basis: identity matrix — x,y,z are the 3 basis vectors
+rt "Basis" '{"__type":"Basis","x":{"__type":"Vector3","x":1.0,"y":0.0,"z":0.0},"y":{"__type":"Vector3","x":0.0,"y":1.0,"z":0.0},"z":{"__type":"Vector3","x":0.0,"y":0.0,"z":1.0}}'   25
+# Transform3D: serializer emits {origin, basis} where basis is a Basis dict
+rt "Transform3D" '{"__type":"Transform3D","origin":{"__type":"Vector3","x":7.0,"y":8.0,"z":9.0},"basis":{"__type":"Basis","x":{"__type":"Vector3","x":1.0,"y":0.0,"z":0.0},"y":{"__type":"Vector3","x":0.0,"y":1.0,"z":0.0},"z":{"__type":"Vector3","x":0.0,"y":0.0,"z":1.0}}}'   26
+
+echo ""
 echo "========== Packed arrays =========="
 rt "PackedStringArray"  '{"__type":"PackedStringArray","values":["a","b","c"]}'        30
 rt "PackedInt32Array"   '{"__type":"PackedInt32Array","values":[1,2,3]}'               31

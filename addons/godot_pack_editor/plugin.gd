@@ -207,7 +207,17 @@ const Instantiate = preload("res://addons/godot_pack_editor/instantiate.gd")
 
 # Commands that are safe to run at any lifecycle state. Everything
 # else is gated on editor_idle + non-scanning (P1-20).
-const ALWAYS_ALLOWED := ["ping", "status", "check_editor_ready", "quit"]
+#
+# `_debug_*` commands exercise pure GDScript paths (Variant helpers,
+# Suggester, Instantiate) that have no dependency on editor_idle or
+# EditorFileSystem.is_scanning(). Gating them on those states
+# produces intermittent EDITOR_SCANNING failures during multi-scene
+# test sweeps where scan activity overlaps (Q/A finding H2 mid-phase).
+const ALWAYS_ALLOWED := [
+	"ping", "status", "check_editor_ready", "quit",
+	"_debug_variant_rt", "_debug_suggest", "_debug_suggest_class",
+	"_debug_instantiate", "_debug_mark_dirty",
+]
 
 # Phase 2 implementers: after ANY scene-tree mutation (create_node,
 # reparent, delete_node, set_property, attach_script, set_owner, etc.)
@@ -384,10 +394,12 @@ func _cmd_debug_instantiate(args: Dictionary) -> Dictionary:
 	var class_name_str = str(args.get("class_name", ""))
 	var r = Instantiate.instantiate_class(class_name_str)
 	if not r.ok:
+		var detail = r.get("detail", {}).duplicate()
+		detail["suggestions"] = r.get("suggestions", [])
 		return {"ok": false, "error": {
 			"type": r.error,
 			"message": "instantiate failed: %s" % class_name_str,
-			"detail": r.get("detail", {"suggestions": r.get("suggestions", [])}),
+			"detail": detail,
 		}}
 	var inst = r.value
 	var out = {
@@ -399,8 +411,15 @@ func _cmd_debug_instantiate(args: Dictionary) -> Dictionary:
 		var script = (inst as Resource).get_script()
 		if script != null:
 			out["script_path"] = script.resource_path
+	# Release native allocations immediately — debug probe, we don't
+	# want Nodes lingering in the scene tree or engine singletons
+	# (MainLoop, Thread, etc. — rare but ClassDB can hand them out)
+	# leaking after the probe returns. RefCounted/Resource are
+	# auto-managed by the GDScript runtime once `inst` goes out of
+	# scope, so they need no action.
 	if inst is Node:
-		# Free immediately — don't leak into scene tree.
+		inst.queue_free()
+	elif inst is Object and not (inst is RefCounted):
 		inst.free()
 	return {"ok": true, "result": out}
 
@@ -526,16 +545,18 @@ func _save_barrier(path: String) -> void:
 	if fs == null:
 		return
 	fs.update_file(path)
+	# Give update_file(path) a frame-tick's worth of time to kick off
+	# a scan before we start polling. Without this, if update_file is
+	# async (queues to the next frame), the loop polls is_scanning()
+	# BEFORE scanning starts, sees false, and returns immediately —
+	# next command's FileAccess read races the scan (Q/A finding H3
+	# mid-phase). The cost is one 20ms delay on every save.
+	OS.delay_msec(_SAVE_BARRIER_POLL_MS)
 	var deadline = Time.get_ticks_msec() + _SAVE_BARRIER_TIMEOUT_MS
-	# First ensure scan STARTED (update_file may be async), then wait for it to end.
 	while Time.get_ticks_msec() < deadline:
 		if not fs.is_scanning():
-			# Already done (or never started — either way, no race)
 			return
 		OS.delay_msec(_SAVE_BARRIER_POLL_MS)
-	# Falls through on timeout — log but don't error; the save itself
-	# succeeded, we just couldn't confirm scan-complete. A real stale-
-	# read would get caught by subsequent command's own file access.
 	push_warning("[godot-pack-edit] _save_barrier timed out after %dms for %s" % [
 		_SAVE_BARRIER_TIMEOUT_MS, path])
 

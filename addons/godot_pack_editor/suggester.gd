@@ -78,8 +78,12 @@ static func suggest_property(target: Object, query: String) -> Array:
 	if target == null:
 		return []
 	var candidates: Array = []
+	# Filter out inspector organization markers — they have name fields
+	# like "Transform" that look like real properties to Levenshtein
+	# but are not settable on the object (Q/A finding M8).
+	var _noise_usage = PROPERTY_USAGE_CATEGORY | PROPERTY_USAGE_GROUP | PROPERTY_USAGE_SUBGROUP
 	for p in target.get_property_list():
-		if p.get("usage", 0) & PROPERTY_USAGE_CATEGORY:
+		if p.get("usage", 0) & _noise_usage:
 			continue
 		var n = p.get("name", "")
 		if n == "" or n.begins_with("_"):

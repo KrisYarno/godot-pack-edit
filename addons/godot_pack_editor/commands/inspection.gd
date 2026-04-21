@@ -110,9 +110,11 @@ static func get_node_info(args: Dictionary) -> Dictionary:
 		owner_path = _node_path(node.owner, scene_root)
 
 	var property_names = []
+	# Filter category + group/subgroup markers (inspector organization
+	# only, not real properties) per Q/A finding M8.
+	var _noise_usage = PROPERTY_USAGE_CATEGORY | PROPERTY_USAGE_GROUP | PROPERTY_USAGE_SUBGROUP
 	for p in node.get_property_list():
-		# Skip internal category markers
-		if p.get("usage", 0) & PROPERTY_USAGE_CATEGORY:
+		if p.get("usage", 0) & _noise_usage:
 			continue
 		var n = p.get("name", "")
 		if n == "" or n.begins_with("_"):
@@ -150,52 +152,6 @@ const Variants = preload("res://addons/godot_pack_editor/variants.gd")
 # now uses Variants.serialize() exclusively.
 static func _serialize_variant(value: Variant) -> Dictionary:
 	return Variants.serialize(value)
-
-
-# LEGACY inline serializer (Phase 1). Kept for reference only; not
-# called. Safe to remove after Phase 2 ships.
-static func _serialize_variant_legacy(value: Variant) -> Dictionary:
-	var t = typeof(value)
-	match t:
-		TYPE_NIL:
-			return {"type": "null", "value": null}
-		TYPE_BOOL:
-			return {"type": "bool", "value": value}
-		TYPE_INT:
-			return {"type": "int", "value": value}
-		TYPE_FLOAT:
-			return {"type": "float", "value": value}
-		TYPE_STRING:
-			return {"type": "String", "value": value}
-		TYPE_STRING_NAME:
-			return {"type": "StringName", "value": {"__type": "StringName", "value": str(value)}}
-		TYPE_VECTOR2:
-			return {"type": "Vector2",
-				"value": {"__type": "Vector2", "x": value.x, "y": value.y}}
-		TYPE_VECTOR2I:
-			return {"type": "Vector2i",
-				"value": {"__type": "Vector2i", "x": value.x, "y": value.y}}
-		TYPE_VECTOR3:
-			return {"type": "Vector3",
-				"value": {"__type": "Vector3", "x": value.x, "y": value.y, "z": value.z}}
-		TYPE_VECTOR3I:
-			return {"type": "Vector3i",
-				"value": {"__type": "Vector3i", "x": value.x, "y": value.y, "z": value.z}}
-		TYPE_COLOR:
-			return {"type": "Color",
-				"value": {"__type": "Color", "r": value.r, "g": value.g, "b": value.b, "a": value.a}}
-		TYPE_NODE_PATH:
-			return {"type": "NodePath",
-				"value": {"__type": "NodePath", "path": str(value)}}
-		TYPE_OBJECT:
-			if value == null:
-				return {"type": "Resource", "value": null}
-			if value is Resource:
-				return {"type": "Resource",
-					"value": {"__type": "Resource", "resource_path": (value as Resource).resource_path}}
-			return {"type": "UNSUPPORTED", "value": null}
-		_:
-			return {"type": "UNSUPPORTED", "value": null}
 
 
 static func _node_has_property(node: Node, name: String) -> bool:

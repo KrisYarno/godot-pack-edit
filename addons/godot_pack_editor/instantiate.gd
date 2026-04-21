@@ -31,6 +31,7 @@ static func instantiate_class(class_name_str: String) -> Dictionary:
 			"ok": false, "value": null,
 			"error": "INVALID_VALUE",
 			"suggestions": [],
+			"detail": {"reason": "class_name is empty"},
 		}
 
 	# ── Engine path ──────────────────────────────────────────────
@@ -102,4 +103,5 @@ static func instantiate_class(class_name_str: String) -> Dictionary:
 		"ok": false, "value": null,
 		"error": "CLASS_NOT_FOUND",
 		"suggestions": Suggester.suggest_class(class_name_str),
+		"detail": {"class_name": class_name_str},
 	}
