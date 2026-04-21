@@ -334,6 +334,8 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _dispatch_mutation(MutationCommands.detach_script(args))
 		"set_property":
 			return _dispatch_mutation(MutationCommands.set_property(args))
+		"invoke_method":
+			return _dispatch_mutation(MutationCommands.invoke_method(args))
 		_:
 			return {
 				"ok": false,

@@ -497,6 +497,138 @@ static func detach_script(args: Dictionary) -> Dictionary:
 	}
 
 
+# ─── P2-18: invoke_method (SceneReplicationConfig allowlist) ──────────
+
+# Allowlist of {ClassName: [method, ...]} pairs. Narrow on purpose —
+# invoke_method is the biggest scope-creep risk (arbitrary method
+# invocation on live nodes), so we gate strictly. Phase 2 targets only
+# SceneReplicationConfig's 4 v2.2-corrected mutators:
+#   - add_property(path: NodePath)
+#   - remove_property(path: NodePath)
+#   - property_set_spawn(path: NodePath, enabled: bool)
+#   - property_set_replication_mode(path: NodePath, mode: int)
+# (v1 had property_set_sync + property_set_watch but those were
+# deprecated in 4.4 — replaced by property_set_replication_mode.)
+#
+# NOTE: in Phase 2, `node_path` must resolve to a Node whose method
+# set includes one of these. Since SceneReplicationConfig is a
+# sub-resource (not a Node), direct invocation via node_path only
+# works for the MultiplayerSynchronizer pass-through methods — Phase
+# 3's set_resource_property path covers the full resource-mutation
+# use case.
+const INVOKE_METHOD_ALLOWLIST := {
+	"SceneReplicationConfig": [
+		"add_property",
+		"remove_property",
+		"property_set_spawn",
+		"property_set_replication_mode",
+	],
+}
+
+# Deprecated methods (v2.2 correction) — explicitly called out so the
+# user gets a clearer error than "not in allowlist". They replaced by
+# property_set_replication_mode in 4.4+.
+const INVOKE_METHOD_DEPRECATED := {
+	"property_set_sync": "property_set_replication_mode",
+	"property_set_watch": "property_set_replication_mode",
+}
+
+
+static func invoke_method(args: Dictionary) -> Dictionary:
+	var node_path = str(args.get("node_path", ""))
+	var method = str(args.get("method", ""))
+	var method_args = args.get("args", [])
+	if node_path == "" or method == "":
+		return _err("INVALID_VALUE", "node_path + method (Strings) required")
+	if typeof(method_args) != TYPE_ARRAY:
+		return _err("INVALID_VALUE", "args must be an Array")
+
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+
+	var node = _resolve_node(node_path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % node_path,
+			{"node_path": node_path})
+
+	var target_class = node.get_class()
+
+	# Deprecated method short-circuit
+	if INVOKE_METHOD_DEPRECATED.has(method):
+		_log_unsupported(target_class, method, "deprecated in 4.4+")
+		return _err("OPERATION_BLOCKED",
+			"method '%s' is deprecated; use '%s' instead" % [
+				method, INVOKE_METHOD_DEPRECATED[method]],
+			{
+				"class": target_class,
+				"method": method,
+				"replacement": INVOKE_METHOD_DEPRECATED[method],
+				"reason": "deprecated",
+			})
+
+	# Allowlist gate
+	var allowed = INVOKE_METHOD_ALLOWLIST.get(target_class, [])
+	if not (method in allowed):
+		_log_unsupported(target_class, method, "not in allowlist")
+		return _err("OPERATION_BLOCKED",
+			"%s.%s not in invoke_method allowlist" % [target_class, method],
+			{
+				"class": target_class,
+				"method": method,
+				"allowlist": allowed,
+				"reason": "not_in_allowlist",
+			})
+
+	# Deserialize args
+	var call_args = []
+	for raw_arg in method_args:
+		var de = Variants.deserialize(raw_arg)
+		if not de.ok:
+			return _err("INVALID_VALUE",
+				"arg deserialize failed: %s" % de.error,
+				{"method": method, "arg": raw_arg})
+		call_args.append(de.value)
+
+	# Invoke
+	var ret = node.callv(method, call_args)
+	var se = Variants.serialize(ret)
+	return {
+		"ok": true,
+		"result": {
+			"class": target_class,
+			"method": method,
+			"return_type": se.type,
+			"return_value": se.value,
+		},
+		"dirty": true,
+	}
+
+
+# Append a blocked invocation to user://godot-pack-unsupported.jsonl.
+# Best-effort — swallow failures so invoke_method still returns its
+# structured error even if the log write fails.
+static func _log_unsupported(class_name_str: String, method: String, reason: String) -> void:
+	var log_path = "user://godot-pack-unsupported.jsonl"
+	var f: FileAccess
+	if FileAccess.file_exists(log_path):
+		f = FileAccess.open(log_path, FileAccess.READ_WRITE)
+		if f != null:
+			f.seek_end()
+	else:
+		f = FileAccess.open(log_path, FileAccess.WRITE)
+	if f == null:
+		return
+	var entry = {
+		"ts": Time.get_datetime_string_from_system(),
+		"class": class_name_str,
+		"method": method,
+		"reason": reason,
+	}
+	f.store_line(JSON.stringify(entry))
+	f.close()
+
+
 static func remove_from_group(args: Dictionary) -> Dictionary:
 	var path = str(args.get("path", ""))
 	var group_name = str(args.get("group", ""))
