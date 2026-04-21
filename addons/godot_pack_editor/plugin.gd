@@ -197,6 +197,7 @@ func _on_state_transition(new_state: int) -> void:
 
 const InspectionCommands = preload("res://addons/godot_pack_editor/commands/inspection.gd")
 const Variants = preload("res://addons/godot_pack_editor/variants.gd")
+const Suggester = preload("res://addons/godot_pack_editor/suggester.gd")
 
 # Commands that are safe to run at any lifecycle state. Everything
 # else is gated on editor_idle + non-scanning (P1-20).
@@ -282,6 +283,10 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _cmd_open_scene_minimal(args)
 		"_debug_variant_rt":
 			return _cmd_debug_variant_rt(args)
+		"_debug_suggest":
+			return _cmd_debug_suggest(args)
+		"_debug_suggest_class":
+			return _cmd_debug_suggest_class(args)
 		_:
 			return {
 				"ok": false,
@@ -325,6 +330,33 @@ func _cmd_debug_variant_rt(args: Dictionary) -> Dictionary:
 		"typeof_deserialized": typeof(de.value),
 		"serialized_type": se.type,
 		"serialized_value": se.value,
+	}}
+
+
+func _cmd_debug_suggest(args: Dictionary) -> Dictionary:
+	# P2-04 generic suggester probe. Used by phase-2-suggester.sh
+	# to exercise Suggester.suggest() against synthetic candidate
+	# lists (no editor state dependency).
+	var input = str(args.get("input", ""))
+	var candidates = args.get("candidates", [])
+	if typeof(candidates) != TYPE_ARRAY:
+		return {"ok": false, "error": {"type": "INVALID_VALUE",
+			"message": "candidates (Array) required",
+			"detail": {"candidates": candidates}}}
+	var max_distance = int(args.get("max_distance", Suggester.DEFAULT_MAX_DISTANCE))
+	var top_n = int(args.get("top_n", Suggester.DEFAULT_TOP_N))
+	return {"ok": true, "result": {
+		"suggestions": Suggester.suggest(input, candidates, max_distance, top_n),
+	}}
+
+
+func _cmd_debug_suggest_class(args: Dictionary) -> Dictionary:
+	# P2-04 class-name suggester probe. Exercises suggest_class()
+	# which queries ClassDB + ProjectSettings.get_global_class_list.
+	# Used to confirm "Nod3D" → Node3D, etc.
+	var query = str(args.get("query", ""))
+	return {"ok": true, "result": {
+		"suggestions": Suggester.suggest_class(query),
 	}}
 
 
