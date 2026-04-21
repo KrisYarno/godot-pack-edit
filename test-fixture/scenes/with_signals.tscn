@@ -1,7 +1,12 @@
 [gd_scene format=3 uid="uid://c13qpb70uj76g"]
 
-[node name="Root" type="Node" unique_id=2120668828]
+[ext_resource type="Script" uid="uid://dmvgx2s7bm5in" path="res://scripts/signal_emitter.gd" id="1_emit"]
+[ext_resource type="Script" uid="uid://cqgb5mumih0gm" path="res://scripts/signal_receiver.gd" id="2_recv"]
 
-[node name="Emitter" type="Node" parent="." unique_id=1874466856]
+[node name="Root" type="Node3D" unique_id=2120668828]
+
+[node name="Emitter" type="Node3D" parent="." unique_id=1874466856]
+script = ExtResource("1_emit")
 
 [node name="Listener" type="Node" parent="." unique_id=1828181976]
+script = ExtResource("2_recv")
