@@ -201,6 +201,7 @@ func _on_state_transition(new_state: int) -> void:
 
 
 const InspectionCommands = preload("res://addons/godot_pack_editor/commands/inspection.gd")
+const MutationCommands = preload("res://addons/godot_pack_editor/commands/mutation.gd")
 const Variants = preload("res://addons/godot_pack_editor/variants.gd")
 const Suggester = preload("res://addons/godot_pack_editor/suggester.gd")
 const Instantiate = preload("res://addons/godot_pack_editor/instantiate.gd")
@@ -313,6 +314,8 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _cmd_save_scene_as(args)
 		"close_scene":
 			return _cmd_close_scene(args)
+		"create_node":
+			return _dispatch_mutation(MutationCommands.create_node(args))
 		_:
 			return {
 				"ok": false,
@@ -429,6 +432,18 @@ func _mark_dirty() -> void:
 	# actually write; when clear, save_scene no-ops. Flipped back
 	# to false inside _cmd_save_scene after a successful save.
 	session_dirty = true
+
+
+# P2-10 dispatch glue for commands/mutation.gd. Mutators return the
+# standard ok envelope PLUS a `dirty: true` key when they actually
+# mutated the scene. This helper flips session_dirty on success and
+# strips the `dirty` key before returning (keeps the user-facing
+# contract clean — callers don't need to know about session state).
+func _dispatch_mutation(result: Dictionary) -> Dictionary:
+	if result.get("ok", false) and result.get("dirty", false):
+		_mark_dirty()
+	result.erase("dirty")
+	return result
 
 
 func _cmd_debug_mark_dirty(_args: Dictionary) -> Dictionary:
