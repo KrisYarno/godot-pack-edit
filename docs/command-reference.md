@@ -69,7 +69,8 @@ All mutators wrap via `_dispatch_mutation` — their success returns `dirty:true
 
 | Command | Args | Notes |
 |---|---|---|
-| `create_node` | `{parent_path, class_name, name?}` | MANDATORY `set_owner(scene_root)` on the new node; returns `{path, class, owner_path}` |
+| `create_node` | `{parent_path, class_name, name?}` | MANDATORY `set_owner(scene_root)` on the new node; returns `{path, class, owner_path}`. Engine/user classes only — for PackedScene instances use `instance_scene`. |
+| `instance_scene` | `{parent_path, packed_scene_path, name?, editable_children=false}` | Loads the PackedScene at `packed_scene_path` (`.tscn`/`.fbx`/`.blend`/`.gltf`/etc.), instantiates, adds child under `parent_path`, sets owner=scene_root on the instance root only (sub-scene internal tree keeps its own ownership). Path-hygiene rejects `..` segments and non-`res://` paths. Returns `{created_path, owner_path, name, class, scene_file_path, descendant_count}`. Added P5.2 after create_node's class-only gap blocked a weapon-visual scaffolding use case in the horde-shooter smoke test. |
 | `delete_node` | `{path}` | Rejects scene-root delete (INVALID_OPERATION) |
 | `rename_node` | `{path, name}` | Reserved chars `. : @ / " %` → INVALID_NODE_NAME |
 | `reparent` | `{path, new_parent_path}` | Cross-scene-boundary reparent reassigns owner (reports `owner_reassigned`) |

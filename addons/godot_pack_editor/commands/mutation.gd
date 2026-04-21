@@ -135,6 +135,128 @@ static func create_node(args: Dictionary) -> Dictionary:
 	}
 
 
+# ─── instance_scene (P5.2-01) ──────────────────────────────────────────
+#
+# Loads a PackedScene from a res:// path, instantiates it, and adds
+# the instance as a child of parent_path. Fills the gap create_node
+# leaves: create_node only handles engine/user *classes*; content
+# workflows (dropping an imported .fbx/.blend/.gltf/.tscn under a
+# parent) need scene instancing. Discovered via smoke-test on the
+# horde-shooter project — scaffolding a weapon visual with a new
+# imported model was previously impossible through the command API.
+#
+# Args:
+#   parent_path (String, required)       — target scene path
+#   packed_scene_path (String, required) — res:// path to PackedScene
+#   name (String, optional)              — override instance root name
+#   editable_children (bool, optional)   — mark sub-scene editable in
+#                                          the outer scene (default false)
+#
+# Returns (on ok): {created_path, owner_path, name, class,
+#                   scene_file_path, descendant_count}
+#
+# Errors:
+#   INVALID_VALUE        — missing args / non-res path / `..` segments
+#                          / loaded resource is not a PackedScene
+#   SCENE_NOT_OPEN       — no edited scene
+#   NODE_NOT_FOUND       — parent_path doesn't resolve
+#   RESOURCE_NOT_FOUND   — packed_scene_path does not exist
+#   RESOURCE_LOAD_FAILED — load() returned null
+#   INSTANTIATE_FAILED   — instantiate() returned null / non-Node
+#   INVALID_NODE_NAME    — override name has reserved chars
+static func instance_scene(args: Dictionary) -> Dictionary:
+	var parent_path = str(args.get("parent_path", ""))
+	var packed_path = str(args.get("packed_scene_path", ""))
+	var override_name = str(args.get("name", ""))
+	var editable_children = bool(args.get("editable_children", false))
+
+	if parent_path == "":
+		return _err("INVALID_VALUE", "parent_path (String) required")
+	if packed_path == "":
+		return _err("INVALID_VALUE", "packed_scene_path (String) required")
+
+	# Path hygiene — mirrors find_resources / open_resource defense.
+	if not packed_path.begins_with("res://"):
+		return _err("INVALID_VALUE", "packed_scene_path must start with res://",
+			{"packed_scene_path": packed_path})
+	for seg in packed_path.substr(6).split("/"):
+		if seg == "..":
+			return _err("INVALID_VALUE",
+				"packed_scene_path cannot contain .. segments",
+				{"packed_scene_path": packed_path})
+
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+
+	var parent = _resolve_node(parent_path, scene_root)
+	if parent == null:
+		return _err("NODE_NOT_FOUND", "parent not found: %s" % parent_path,
+			{"parent_path": parent_path})
+
+	if override_name != "" and _has_reserved_chars(override_name):
+		return _err("INVALID_NODE_NAME",
+			"name contains reserved char (one of %s)" % ", ".join(RESERVED_NAME_CHARS),
+			{"name": override_name})
+
+	if not ResourceLoader.exists(packed_path):
+		return _err("RESOURCE_NOT_FOUND", "packed scene not found: %s" % packed_path,
+			{"packed_scene_path": packed_path})
+
+	var loaded = load(packed_path)
+	if loaded == null:
+		return _err("RESOURCE_LOAD_FAILED",
+			"load() returned null for: %s" % packed_path,
+			{"packed_scene_path": packed_path})
+
+	if not (loaded is PackedScene):
+		return _err("INVALID_VALUE",
+			"resource at %s is not a PackedScene (got %s)" % [
+				packed_path, loaded.get_class()],
+			{"packed_scene_path": packed_path,
+				"got_class": loaded.get_class()})
+
+	var instance = (loaded as PackedScene).instantiate()
+	if instance == null:
+		return _err("INSTANTIATE_FAILED",
+			"PackedScene.instantiate() returned null for: %s" % packed_path,
+			{"packed_scene_path": packed_path})
+	if not (instance is Node):
+		if instance is Object and not (instance is RefCounted):
+			instance.free()
+		return _err("INVALID_VALUE",
+			"instantiated resource is not a Node (got %s)" % instance.get_class(),
+			{"packed_scene_path": packed_path,
+				"instantiated_class": instance.get_class()})
+
+	var new_node = instance as Node
+	if override_name != "":
+		new_node.name = override_name
+
+	parent.add_child(new_node)
+	# Owner is scene_root for the instance root only. Descendants stay
+	# owned by the sub-scene (scene_file_path != "") — setting owner on
+	# them would corrupt the sub-scene boundary (same pattern as
+	# copy_node's _recursive_set_owner stop-at-boundary rule).
+	new_node.owner = scene_root
+
+	if editable_children:
+		parent.set_editable_instance(new_node, true)
+
+	return {
+		"ok": true,
+		"result": {
+			"created_path": _node_path(new_node, scene_root),
+			"owner_path": _node_path(new_node.owner, scene_root),
+			"name": str(new_node.name),
+			"class": new_node.get_class(),
+			"scene_file_path": new_node.scene_file_path,
+			"descendant_count": _count_descendants(new_node),
+		},
+		"dirty": true,
+	}
+
+
 # ─── P2-11: delete_node ────────────────────────────────────────────────
 
 # Removes a node from the scene tree. Rejects root deletion (the scene

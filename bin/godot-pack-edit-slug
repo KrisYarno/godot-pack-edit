@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # godot-pack-edit-slug — resolve project slug for channel-dir naming.
 #
-# Resolution priority (matches main wrapper's resolve_slug — this
-# standalone is the single source of truth; wrapper calls it):
+# MUST match `plugin.gd::_resolve_slug()` (addons/godot_pack_editor/plugin.gd).
+# If these diverge, the wrapper watches one channel dir while the
+# plugin writes to another — launches appear to time out despite a
+# healthy editor. That exact bug shipped in Phase 5 and was caught
+# smoke-testing a Godot project nested inside a parent git repo.
+#
+# Resolution priority (plugin-authoritative):
 #   1. $GODOT_PACK_SLUG env var (explicit override)
-#   2. git repo basename (if project is in a git worktree)
-#   3. project directory basename
+#   2. project directory basename
+#
+# Git-root basename was tried in v1.4 but breaks for nested projects
+# (e.g. monorepo/game/ with a parent git repo). The plugin never
+# consulted git, so keeping git-root here created divergence.
 #
 # Usage:
 #   godot-pack-edit-slug                          # uses $PWD
@@ -30,11 +38,5 @@ if [ ! -d "$project" ]; then
 	exit 1
 fi
 
-# Try git repo root basename
-if gitroot=$(git -C "$project" rev-parse --show-toplevel 2>/dev/null); then
-	basename "$gitroot"
-	exit 0
-fi
-
-# Fall back to project directory basename
+# Project directory basename — matches plugin.gd _resolve_slug().
 basename "$project"

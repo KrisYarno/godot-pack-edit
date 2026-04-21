@@ -350,6 +350,8 @@ func _route_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _cmd_close_scene(args)
 		"create_node":
 			return _dispatch_mutation(MutationCommands.create_node(args))
+		"instance_scene":
+			return _dispatch_mutation(MutationCommands.instance_scene(args))
 		"delete_node":
 			return _dispatch_mutation(MutationCommands.delete_node(args))
 		"rename_node":

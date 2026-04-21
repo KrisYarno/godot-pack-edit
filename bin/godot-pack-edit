@@ -114,14 +114,39 @@ send_command() {
 	envelope=$(printf '{"seq":%d,"cmd":"%s","args":%s,"ts":"%s"}' \
 		"$seq" "$cmd" "$args_json" "$ts")
 
-	# H4: acquire single-writer flock before touching channel files.
-	# flock on the dedicated lock file (design §3.2 `command.json.lock`)
-	# serializes concurrent wrapper invocations. Timeout 30s safety
-	# net — if another wrapper holds the lock > 30s, something is
-	# wrong and we'd rather fail than hang indefinitely.
-	exec 200>"$channel_dir/command.json.lock"
-	if ! flock -x -w 30 200; then
-		die "could not acquire command.json.lock within 30s — is another wrapper stuck?"
+	# H4: acquire single-writer lock before touching channel files.
+	# Prefer flock (util-linux); fall back to mkdir-based lock on
+	# platforms where flock isn't available (Git Bash on Windows
+	# doesn't bundle flock). Concurrent-wrapper collisions are rare
+	# and the plugin itself serializes command.json consumption via
+	# the .processing rename — this lock is belt-and-suspenders.
+	if command -v flock >/dev/null 2>&1; then
+		exec 200>"$channel_dir/command.json.lock"
+		if ! flock -x -w 30 200; then
+			die "could not acquire command.json.lock within 30s — is another wrapper stuck?"
+		fi
+	else
+		# mkdir-lock fallback: mkdir is atomic on all POSIX filesystems.
+		# Poll for 30s with 0.1s backoff; stale-lock detection via
+		# age (>60s → force-remove, assume previous wrapper crashed).
+		local lock_dir="$channel_dir/command.json.lock.d"
+		local lock_deadline=$(( $(date +%s) + 30 ))
+		while ! mkdir "$lock_dir" 2>/dev/null; do
+			if [ -d "$lock_dir" ]; then
+				local lock_age
+				lock_age=$(( $(date +%s) - $(stat -c %Y "$lock_dir" 2>/dev/null || stat -f %m "$lock_dir" 2>/dev/null || echo 0) ))
+				if [ "$lock_age" -gt 60 ]; then
+					log "stale lock dir (age ${lock_age}s); force-removing"
+					rmdir "$lock_dir" 2>/dev/null || rm -rf "$lock_dir"
+					continue
+				fi
+			fi
+			[ "$(date +%s)" -ge "$lock_deadline" ] && \
+				die "could not acquire command.json.lock.d within 30s — is another wrapper stuck?"
+			sleep 0.1
+		done
+		# Ensure the mkdir-lock is released on function exit (success or error)
+		trap "rmdir '$lock_dir' 2>/dev/null || true" RETURN
 	fi
 
 	# Atomic write (.tmp → rename)
@@ -264,13 +289,43 @@ cmd_launch() {
 		sleep 0.25
 	done
 
-	# Timeout: SIGTERM → 5s → SIGKILL (design §6.11)
+	# Timeout: diagnose before killing. Two useful signals:
+	#   - plugin heartbeat freshness (if recent, editor is alive and
+	#     working — likely import scan taking longer than ready_timeout
+	#     budget; user can retry with a longer --ready-timeout)
+	#   - an alternate-slug ready marker (defense-in-depth for the
+	#     slug-divergence class of bug — a ready.state under a sibling
+	#     slug dir points at an env mismatch the user should see)
+	local diag=""
+	local hb="$channel_dir/heartbeat"
+	if [ -f "$hb" ]; then
+		local hb_age
+		hb_age=$(( $(date +%s) - $(stat -c %Y "$hb" 2>/dev/null || stat -f %m "$hb" 2>/dev/null || echo 0) ))
+		if [ "$hb_age" -le 30 ]; then
+			diag="editor is alive (heartbeat age ${hb_age}s) but not ready yet — retry with --ready-timeout larger than ${ready_timeout}s; likely a slow import scan"
+		fi
+	fi
+	if [ -z "$diag" ]; then
+		local home="${GODOT_PACK_HOME:-$HOME/.godot-pack}"
+		local projects="$home/projects"
+		if [ -d "$projects" ]; then
+			local alt
+			while IFS= read -r alt; do
+				[ "$alt" = "$channel_dir" ] && continue
+				[ -f "$alt/ready.state" ] && { diag="plugin signalled ready under a different slug: $alt — set GODOT_PACK_SLUG to match"; break; }
+			done < <(find "$projects" -maxdepth 2 -name "godot-edit-channel" -type d 2>/dev/null)
+		fi
+	fi
 	log "ready timeout after ${ready_timeout}s; killing editor"
+	[ -n "$diag" ] && log "diagnostic: $diag"
 	kill "$pid" 2>/dev/null || true
 	local grace_deadline=$(( $(date +%s) + 5 ))
 	while [ "$(date +%s)" -lt "$grace_deadline" ] && pid_alive "$pid"; do sleep 0.2; done
 	pid_alive "$pid" && { log "SIGKILL"; kill -9 "$pid" 2>/dev/null || true; }
 	clear_pid "$channel_dir"
+	if [ -n "$diag" ]; then
+		die "editor did not reach ready within ${ready_timeout}s — $diag (log: $channel_dir/editor.log)"
+	fi
 	die "editor did not reach ready within ${ready_timeout}s (log: $channel_dir/editor.log)"
 }
 
