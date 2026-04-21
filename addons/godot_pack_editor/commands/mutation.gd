@@ -15,6 +15,8 @@ extends RefCounted
 #   - Shared with inspection.gd: _resolve_node / _node_path helpers
 
 const Instantiate = preload("res://addons/godot_pack_editor/instantiate.gd")
+const Variants = preload("res://addons/godot_pack_editor/variants.gd")
+const Suggester = preload("res://addons/godot_pack_editor/suggester.gd")
 const RESERVED_NAME_CHARS = [".", ":", "@", "/", "\"", "%"]
 
 
@@ -358,6 +360,122 @@ static func attach_script(args: Dictionary) -> Dictionary:
 		},
 		"dirty": true,
 	}
+
+
+# ─── P2-14: set_property ───────────────────────────────────────────────
+
+# Resolves target node, validates the property exists, deserializes
+# the Variant payload via variants.gd, optionally coerces enum strings
+# to their int value, then writes via node.set(). Returns
+# {path, property_name, type, value}.
+#
+# Enum handling (design §6.8): a property with PROPERTY_HINT_ENUM
+# accepts both int (0, 1, 2...) and string ("INHERIT", "PAUSABLE", ...).
+# String lookup uses the `hint_string` which is a CSV like
+# "INHERIT,PAUSABLE,WHEN_PAUSED:2,ALWAYS:3,DISABLED:4". Format per
+# variant is "NAME" (implicit index) or "NAME:VALUE" (explicit).
+static func set_property(args: Dictionary) -> Dictionary:
+	var path = str(args.get("node_path", ""))
+	var prop_name = str(args.get("property_name", ""))
+	var value_payload = args.get("value", null)
+
+	if path == "":
+		return _err("INVALID_VALUE", "node_path (String) required")
+	if prop_name == "":
+		return _err("INVALID_VALUE", "property_name (String) required")
+
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+
+	var node = _resolve_node(path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % path, {"path": path})
+
+	var prop_info = null
+	for p in node.get_property_list():
+		if p.get("name", "") == prop_name:
+			prop_info = p
+			break
+	if prop_info == null:
+		return _err("PROPERTY_NOT_FOUND", "property not found: %s" % prop_name,
+			{
+				"node_path": path,
+				"property_name": prop_name,
+				"suggestions": Suggester.suggest_property(node, prop_name),
+			})
+
+	var de = Variants.deserialize(value_payload)
+	if not de.ok:
+		return _err("INVALID_VALUE", "deserialize failed: %s" % de.error,
+			{"property_name": prop_name, "value": value_payload})
+	var new_value = de.value
+
+	# Enum coercion (§6.8)
+	var hint = prop_info.get("hint", 0)
+	if hint == PROPERTY_HINT_ENUM and typeof(new_value) == TYPE_STRING:
+		var coerced = _resolve_enum_string(new_value, prop_info.get("hint_string", ""))
+		if coerced == null:
+			return _err("INVALID_VALUE",
+				"enum value '%s' not in allowed set" % new_value,
+				{
+					"property_name": prop_name,
+					"hint_string": prop_info.get("hint_string", ""),
+					"value": new_value,
+				})
+		new_value = coerced
+
+	node.set(prop_name, new_value)
+
+	# Re-read and re-serialize to confirm the write stuck (Godot may
+	# reject out-of-range values silently or coerce them).
+	var stored = node.get(prop_name)
+	var se = Variants.serialize(stored)
+
+	return {
+		"ok": true,
+		"result": {
+			"path": path,
+			"property_name": prop_name,
+			"type": se.type,
+			"value": se.value,
+		},
+		"dirty": true,
+	}
+
+
+# Parse an enum hint_string and resolve `value_str` to its integer
+# value. Returns int on success, null if not found.
+#
+# Godot emits hint_string as display names (e.g. "Inherit,Pausable,
+# When Paused,Always,Disabled" for Node.process_mode) — NOT enum
+# constant identifiers. But callers often use the GDScript constant
+# form ("INHERIT", "WHEN_PAUSED"). We accept both by normalizing
+# both sides: upper-cased, underscores and spaces stripped.
+#   "Inherit"      → "INHERIT"
+#   "INHERIT"      → "INHERIT"
+#   "When Paused"  → "WHENPAUSED"
+#   "WHEN_PAUSED"  → "WHENPAUSED"  (match!)
+# Format per CSV entry: "NAME" (implicit index) or "NAME:VALUE".
+static func _resolve_enum_string(value_str: String, hint_string: String):
+	if hint_string == "":
+		return null
+	var normalized_input = value_str.to_upper().replace("_", "").replace(" ", "")
+	var variants = hint_string.split(",")
+	var implicit_idx = 0
+	for v in variants:
+		var parts = v.split(":")
+		var name = parts[0].strip_edges()
+		var normalized_variant = name.to_upper().replace("_", "").replace(" ", "")
+		var assigned_val: int
+		if parts.size() > 1:
+			assigned_val = int(parts[1])
+		else:
+			assigned_val = implicit_idx
+		if normalized_variant == normalized_input:
+			return assigned_val
+		implicit_idx += 1
+	return null
 
 
 static func detach_script(args: Dictionary) -> Dictionary:
