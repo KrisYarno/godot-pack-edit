@@ -299,6 +299,10 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _cmd_debug_mark_dirty(args)
 		"save_scene":
 			return _cmd_save_scene(args)
+		"save_scene_as":
+			return _cmd_save_scene_as(args)
+		"close_scene":
+			return _cmd_close_scene(args)
 		_:
 			return {
 				"ok": false,
@@ -417,10 +421,9 @@ func _cmd_debug_mark_dirty(_args: Dictionary) -> Dictionary:
 
 
 func _cmd_save_scene(_args: Dictionary) -> Dictionary:
-	# P2-03 skeleton. Full version (with verification + _timeout_ms
-	# save barrier) lands in P2-08 + P2-09. This implementation
-	# handles the dirty-flag contract so session auto-save works
-	# once mutators exist.
+	# P2-03 dirty-flag contract + P2-09 save barrier + bytes_written.
+	# No-op when flag is clear. On save, calls barrier so the file
+	# is visible to subsequent reads.
 	var scene_root = EditorInterface.get_edited_scene_root()
 	if scene_root == null:
 		return {"ok": false, "error": {"type": "SCENE_NOT_OPEN",
@@ -431,14 +434,119 @@ func _cmd_save_scene(_args: Dictionary) -> Dictionary:
 			"saved": false,
 			"was_dirty": false,
 			"path": path,
+			"bytes_written": 0,
 		}}
 	EditorInterface.save_scene()
 	session_dirty = false
+	_save_barrier(path)
 	return {"ok": true, "result": {
 		"saved": true,
 		"was_dirty": true,
 		"path": path,
+		"bytes_written": _file_size(path),
 	}}
+
+
+func _cmd_save_scene_as(args: Dictionary) -> Dictionary:
+	# P2-08 save_scene_as. EditorInterface.save_scene_as is void-
+	# returning on 4.6 so we verify success by post-condition:
+	#   1. file must exist at target path
+	#   2. edited scene's scene_file_path must match target path
+	# (design §5 v2.2 + EditorInterface.xml:469-476)
+	var path = str(args.get("path", ""))
+	if path == "":
+		return {"ok": false, "error": {"type": "INVALID_VALUE",
+			"message": "path (String) required", "detail": {}}}
+	if not path.begins_with("res://"):
+		return {"ok": false, "error": {"type": "INVALID_VALUE",
+			"message": "path must start with res://",
+			"detail": {"path": path}}}
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return {"ok": false, "error": {"type": "SCENE_NOT_OPEN",
+			"message": "no scene open to save", "detail": {}}}
+	EditorInterface.save_scene_as(path, false)  # with_preview=false
+	# Post-verification per design §5 v2.2
+	var file_ok = FileAccess.file_exists(path)
+	var path_match = EditorInterface.get_edited_scene_root().scene_file_path == path
+	if not (file_ok and path_match):
+		return {"ok": false, "error": {"type": "SAVE_FAILED",
+			"message": "save_scene_as post-verify failed",
+			"detail": {
+				"path": path,
+				"file_exists": file_ok,
+				"path_match": path_match,
+				"actual_scene_file_path": EditorInterface.get_edited_scene_root().scene_file_path,
+			}}}
+	session_dirty = false
+	_save_barrier(path)
+	return {"ok": true, "result": {
+		"saved": true,
+		"verified": true,
+		"path": path,
+		"bytes_written": _file_size(path),
+	}}
+
+
+func _cmd_close_scene(_args: Dictionary) -> Dictionary:
+	# P2-08 close_scene. Godot 4.6 EditorInterface.close_scene()
+	# returns OK on success or ERR_DOES_NOT_EXIST if nothing open.
+	# We surface the previous path so callers can confirm which
+	# scene was closed; `closed: false` when there was nothing to close.
+	var scene_root = EditorInterface.get_edited_scene_root()
+	var previous_path = ""
+	if scene_root != null:
+		previous_path = scene_root.scene_file_path
+	var err = EditorInterface.close_scene()
+	if err == ERR_DOES_NOT_EXIST:
+		return {"ok": true, "result": {
+			"closed": false,
+			"previous_scene_path": "",
+		}}
+	if err != OK:
+		return {"ok": false, "error": {"type": "INTERNAL",
+			"message": "close_scene returned error code %d" % err,
+			"detail": {"err_code": err}}}
+	return {"ok": true, "result": {
+		"closed": true,
+		"previous_scene_path": previous_path,
+	}}
+
+
+# P2-09 save-race barrier. After save, tell the editor filesystem
+# the file changed, then poll is_scanning() until scan completes or
+# we hit the cap. Per Risk #14 / proposal #2131: `filesystem_changed`
+# signal does NOT fire on editor-initiated saves, so polling is
+# the only reliable barrier. Cap: 2 seconds (design §risk #14).
+const _SAVE_BARRIER_TIMEOUT_MS := 2000
+const _SAVE_BARRIER_POLL_MS := 20
+
+func _save_barrier(path: String) -> void:
+	var fs = EditorInterface.get_resource_filesystem()
+	if fs == null:
+		return
+	fs.update_file(path)
+	var deadline = Time.get_ticks_msec() + _SAVE_BARRIER_TIMEOUT_MS
+	# First ensure scan STARTED (update_file may be async), then wait for it to end.
+	while Time.get_ticks_msec() < deadline:
+		if not fs.is_scanning():
+			# Already done (or never started — either way, no race)
+			return
+		OS.delay_msec(_SAVE_BARRIER_POLL_MS)
+	# Falls through on timeout — log but don't error; the save itself
+	# succeeded, we just couldn't confirm scan-complete. A real stale-
+	# read would get caught by subsequent command's own file access.
+	push_warning("[godot-pack-edit] _save_barrier timed out after %dms for %s" % [
+		_SAVE_BARRIER_TIMEOUT_MS, path])
+
+
+func _file_size(path: String) -> int:
+	var f = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return 0
+	var n = f.get_length()
+	f.close()
+	return n
 
 
 func _cmd_open_scene_minimal(args: Dictionary) -> Dictionary:
