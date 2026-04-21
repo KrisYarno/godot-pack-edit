@@ -244,6 +244,141 @@ static func add_to_group(args: Dictionary) -> Dictionary:
 	}
 
 
+# ─── P2-12: reparent ───────────────────────────────────────────────────
+
+# Moves `path` under `new_parent_path`. Delegates to Node.reparent()
+# which handles child reordering. Owner handling: after reparent, if
+# node's owner is no longer the scene root (happens on cross-scene
+# reparent, e.g., a sub-instance moving into a different branch),
+# reassign to scene_root so the node still serializes. Returns
+# {new_path, owner_reassigned, new_parent_path}.
+static func reparent_node(args: Dictionary) -> Dictionary:
+	var path = str(args.get("path", ""))
+	var new_parent_path = str(args.get("new_parent_path", ""))
+	if path == "" or new_parent_path == "":
+		return _err("INVALID_VALUE", "path + new_parent_path (Strings) required")
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+	var node = _resolve_node(path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % path, {"path": path})
+	if node == scene_root:
+		return _err("INVALID_OPERATION",
+			"cannot reparent the scene root",
+			{"path": path})
+	var new_parent = _resolve_node(new_parent_path, scene_root)
+	if new_parent == null:
+		return _err("INVALID_PARENT",
+			"new_parent not found: %s" % new_parent_path,
+			{"new_parent_path": new_parent_path})
+	# Reject cycles: can't reparent a node under itself or a descendant
+	var walker = new_parent
+	while walker != null:
+		if walker == node:
+			return _err("INVALID_PARENT",
+				"cannot reparent under self or descendant",
+				{"path": path, "new_parent_path": new_parent_path})
+		walker = walker.get_parent()
+	node.reparent(new_parent)
+	# Owner check: Godot's reparent preserves owner. If the old owner is
+	# no longer an ancestor of the reparented node, the node won't
+	# serialize into this scene. Reset to scene_root when that happens.
+	var owner_reassigned = false
+	if node.owner != scene_root:
+		# Check if owner is reachable from node (ancestor chain)
+		var anc = node.get_parent()
+		var reachable = false
+		while anc != null:
+			if anc == node.owner:
+				reachable = true
+				break
+			anc = anc.get_parent()
+		if not reachable:
+			node.owner = scene_root
+			owner_reassigned = true
+	return {
+		"ok": true,
+		"result": {
+			"new_path": _node_path(node, scene_root),
+			"new_parent_path": _node_path(new_parent, scene_root),
+			"owner_reassigned": owner_reassigned,
+		},
+		"dirty": true,
+	}
+
+
+# ─── P2-16: attach_script / detach_script ──────────────────────────────
+
+# Loads a GDScript from res:// and sets it on the node. Returns
+# {path, script_path, owner_preserved}. Owner is re-set to scene_root
+# afterwards even if it was already correct (defensive; some set_script
+# paths in Godot can reset owner to null).
+static func attach_script(args: Dictionary) -> Dictionary:
+	var path = str(args.get("path", ""))
+	var script_path = str(args.get("script_path", ""))
+	if path == "" or script_path == "":
+		return _err("INVALID_VALUE", "path + script_path (Strings) required")
+	if not script_path.begins_with("res://"):
+		return _err("INVALID_VALUE", "script_path must start with res://",
+			{"script_path": script_path})
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+	var node = _resolve_node(path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % path, {"path": path})
+	if not ResourceLoader.exists(script_path):
+		return _err("SCRIPT_LOAD_FAILED",
+			"script file not found: %s" % script_path,
+			{"script_path": script_path})
+	var script = load(script_path)
+	if script == null:
+		return _err("SCRIPT_LOAD_FAILED",
+			"load() returned null for: %s" % script_path,
+			{"script_path": script_path})
+	if not (script is Script):
+		return _err("SCRIPT_LOAD_FAILED",
+			"loaded resource is not a Script: %s" % script_path,
+			{"script_path": script_path, "class": script.get_class()})
+	# Preserve owner across set_script. In 4.6 this is a no-op (set_script
+	# doesn't touch owner), but the assertion is cheap and catches
+	# regressions if the engine changes behavior.
+	var owner_before = node.owner
+	node.set_script(script)
+	var owner_preserved = node.owner == owner_before
+	if not owner_preserved:
+		node.owner = scene_root
+	return {
+		"ok": true,
+		"result": {
+			"path": path,
+			"script_path": script_path,
+			"owner_preserved": owner_preserved,
+		},
+		"dirty": true,
+	}
+
+
+static func detach_script(args: Dictionary) -> Dictionary:
+	var path = str(args.get("path", ""))
+	if path == "":
+		return _err("INVALID_VALUE", "path (String) required")
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+	var node = _resolve_node(path, scene_root)
+	if node == null:
+		return _err("NODE_NOT_FOUND", "node not found: %s" % path, {"path": path})
+	var had_script = node.get_script() != null
+	node.set_script(null)
+	return {
+		"ok": true,
+		"result": {"path": path, "had_script": had_script},
+		"dirty": had_script,  # no-op if nothing was attached
+	}
+
+
 static func remove_from_group(args: Dictionary) -> Dictionary:
 	var path = str(args.get("path", ""))
 	var group_name = str(args.get("group", ""))

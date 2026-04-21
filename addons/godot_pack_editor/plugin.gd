@@ -326,6 +326,12 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _dispatch_mutation(MutationCommands.add_to_group(args))
 		"remove_from_group":
 			return _dispatch_mutation(MutationCommands.remove_from_group(args))
+		"reparent":
+			return _dispatch_mutation(MutationCommands.reparent_node(args))
+		"attach_script":
+			return _dispatch_mutation(MutationCommands.attach_script(args))
+		"detach_script":
+			return _dispatch_mutation(MutationCommands.detach_script(args))
 		_:
 			return {
 				"ok": false,
