@@ -17,6 +17,7 @@ extends RefCounted
 const Instantiate = preload("res://addons/godot_pack_editor/instantiate.gd")
 const Variants = preload("res://addons/godot_pack_editor/variants.gd")
 const Suggester = preload("res://addons/godot_pack_editor/suggester.gd")
+const InspectionCommands = preload("res://addons/godot_pack_editor/commands/inspection.gd")
 const RESERVED_NAME_CHARS = [".", ":", "@", "/", "\"", "%"]
 
 
@@ -584,7 +585,25 @@ static func invoke_method(args: Dictionary) -> Dictionary:
 		return _err("NODE_NOT_FOUND", "node not found: %s" % node_path,
 			{"node_path": node_path})
 
+	# P5-20: sub_resource_property extension. When provided, target the
+	# Resource at node.<sub_prop> instead of the node itself. Allowlist +
+	# deprecated-method checks then run against the sub-resource's class.
+	var target = node
 	var target_class = node.get_class()
+	var sub_prop = str(args.get("sub_resource_property", ""))
+	if sub_prop != "":
+		if not InspectionCommands._node_has_property(node, sub_prop):
+			return _err("PROPERTY_NOT_FOUND",
+				"sub_resource_property not found: %s" % sub_prop,
+				{"node_path": node_path, "property": sub_prop})
+		var sub = node.get(sub_prop)
+		if sub == null or not (sub is Resource):
+			return _err("INVALID_VALUE",
+				"%s is not a Resource sub-property" % sub_prop,
+				{"node_path": node_path, "property": sub_prop,
+					"got_type": typeof(sub)})
+		target = sub
+		target_class = sub.get_class()
 
 	# Deprecated method short-circuit
 	if INVOKE_METHOD_DEPRECATED.has(method):
@@ -626,8 +645,9 @@ static func invoke_method(args: Dictionary) -> Dictionary:
 					"inner_detail": de.get("detail", {})})
 		call_args.append(de.value)
 
-	# Invoke
-	var ret = node.callv(method, call_args)
+	# Invoke on sub-resource target when sub_resource_property was provided;
+	# otherwise on the node itself.
+	var ret = target.callv(method, call_args)
 	var se = Variants.serialize(ret)
 	return {
 		"ok": true,
@@ -642,10 +662,29 @@ static func invoke_method(args: Dictionary) -> Dictionary:
 
 
 # Append a blocked invocation to user://godot-pack-unsupported.jsonl.
+# P5-18: pre-check size and rotate main → .1 when >MAX_LOG_SIZE.
 # Best-effort — swallow failures so invoke_method still returns its
 # structured error even if the log write fails.
+const MAX_LOG_SIZE := 1_000_000  # 1MB
 static func _log_unsupported(class_name_str: String, method: String, reason: String) -> void:
 	var log_path = "user://godot-pack-unsupported.jsonl"
+	# Rotate if current log exceeds cap. Uses DirAccess.open("user://")
+	# + relative rename (per design §8 / codex advice — rename_absolute
+	# is unreliable on Windows for user:// paths in 4.6).
+	if FileAccess.file_exists(log_path):
+		var sz_fa = FileAccess.open(log_path, FileAccess.READ)
+		var size = 0
+		if sz_fa != null:
+			size = sz_fa.get_length()
+			sz_fa.close()
+		if size > MAX_LOG_SIZE:
+			var d = DirAccess.open("user://")
+			if d != null:
+				if d.file_exists("godot-pack-unsupported.jsonl.1"):
+					d.remove("godot-pack-unsupported.jsonl.1")
+				d.rename("godot-pack-unsupported.jsonl",
+						"godot-pack-unsupported.jsonl.1")
+			# Main is now gone; next FileAccess.open with WRITE recreates.
 	var f: FileAccess
 	if FileAccess.file_exists(log_path):
 		f = FileAccess.open(log_path, FileAccess.READ_WRITE)
@@ -663,6 +702,204 @@ static func _log_unsupported(class_name_str: String, method: String, reason: Str
 	}
 	f.store_line(JSON.stringify(entry))
 	f.close()
+
+
+# ─── P5-08: connect_signal + disconnect_signal ───────────────────────
+
+# Scene-local only: source + target must resolve under edited_scene_root.
+# Hardcodes Object.CONNECT_PERSIST so connections serialize to .tscn.
+# METHOD_NOT_FOUND with suggestions from target.get_method_list().
+static func connect_signal(args: Dictionary) -> Dictionary:
+	var source_path = str(args.get("source_path", ""))
+	var signal_name = str(args.get("signal_name", ""))
+	var target_path = str(args.get("target_path", ""))
+	var method_name = str(args.get("method_name", ""))
+	if source_path == "" or signal_name == "" or target_path == "" or method_name == "":
+		return _err("INVALID_VALUE",
+			"source_path + signal_name + target_path + method_name required")
+
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+
+	var source = _resolve_node(source_path, scene_root)
+	if source == null:
+		return _err("NODE_NOT_FOUND", "source_path not found: %s" % source_path,
+			{"source_path": source_path})
+
+	var target = _resolve_node(target_path, scene_root)
+	if target == null:
+		return _err("NODE_NOT_FOUND", "target_path not found: %s" % target_path,
+			{"target_path": target_path})
+
+	# Defense: target must actually be under scene_root (or be scene_root).
+	# Prevents pathological crafted paths that string-match but aren't
+	# really in the edited scene.
+	if target != scene_root and not scene_root.is_ancestor_of(target):
+		return _err("NODE_NOT_FOUND",
+			"target_path resolved but not under edited scene root",
+			{"target_path": target_path})
+
+	if not source.has_signal(signal_name):
+		return _err("SIGNAL_NOT_FOUND", "signal not found: %s" % signal_name,
+			{"source_path": source_path, "signal": signal_name})
+
+	if not target.has_method(method_name):
+		var method_names: Array = []
+		for m in target.get_method_list():
+			var mn = str(m.get("name", ""))
+			if mn != "" and not mn.begins_with("_"):
+				method_names.append(mn)
+		return _err("METHOD_NOT_FOUND", "method not found on target: %s" % method_name,
+			{"target_path": target_path, "method": method_name,
+				"suggestions": Suggester.suggest(method_name, method_names)})
+
+	var callable = Callable(target, method_name)
+	if source.is_connected(signal_name, callable):
+		return {
+			"ok": true,
+			"result": {"connected": true, "was_already_connected": true},
+			"dirty": false,
+		}
+	# CONNECT_PERSIST ensures the connection serializes into .tscn.
+	var err = source.connect(signal_name, callable, Object.CONNECT_PERSIST)
+	if err != OK:
+		return _err("INTERNAL", "connect returned err=%d" % err,
+			{"source_path": source_path, "signal": signal_name,
+				"target_path": target_path, "method": method_name})
+	return {
+		"ok": true,
+		"result": {"connected": true, "was_already_connected": false},
+		"dirty": true,
+	}
+
+
+static func disconnect_signal(args: Dictionary) -> Dictionary:
+	var source_path = str(args.get("source_path", ""))
+	var signal_name = str(args.get("signal_name", ""))
+	var target_path = str(args.get("target_path", ""))
+	var method_name = str(args.get("method_name", ""))
+	if source_path == "" or signal_name == "" or target_path == "" or method_name == "":
+		return _err("INVALID_VALUE",
+			"source_path + signal_name + target_path + method_name required")
+
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+
+	var source = _resolve_node(source_path, scene_root)
+	if source == null:
+		return _err("NODE_NOT_FOUND", "source_path not found: %s" % source_path,
+			{"source_path": source_path})
+
+	var target = _resolve_node(target_path, scene_root)
+	if target == null:
+		return _err("NODE_NOT_FOUND", "target_path not found: %s" % target_path,
+			{"target_path": target_path})
+
+	if not source.has_signal(signal_name):
+		return _err("SIGNAL_NOT_FOUND", "signal not found: %s" % signal_name,
+			{"source_path": source_path, "signal": signal_name})
+
+	var callable = Callable(target, method_name)
+	if not source.is_connected(signal_name, callable):
+		return {
+			"ok": true,
+			"result": {"disconnected": true, "was_connected": false},
+			"dirty": false,
+		}
+	source.disconnect(signal_name, callable)
+	return {
+		"ok": true,
+		"result": {"disconnected": true, "was_connected": true},
+		"dirty": true,
+	}
+
+
+# ─── P5-14: copy_node — subtree clone ─────────────────────────────────
+
+static func copy_node(args: Dictionary) -> Dictionary:
+	var source_path = str(args.get("source_path", ""))
+	var parent_path = str(args.get("parent_path", ""))
+	var new_name = str(args.get("new_name", ""))
+	if source_path == "" or parent_path == "":
+		return _err("INVALID_VALUE", "source_path + parent_path (Strings) required")
+
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _err("SCENE_NOT_OPEN", "no scene open")
+
+	var source = _resolve_node(source_path, scene_root)
+	if source == null:
+		return _err("NODE_NOT_FOUND", "source_path not found: %s" % source_path,
+			{"source_path": source_path})
+
+	var new_parent = _resolve_node(parent_path, scene_root)
+	if new_parent == null:
+		return _err("INVALID_PARENT", "parent_path not found: %s" % parent_path,
+			{"parent_path": parent_path})
+
+	if source == scene_root:
+		return _err("INVALID_OPERATION", "cannot duplicate scene root")
+
+	# Cycle check: source must not be an ancestor of parent (including
+	# source itself).
+	var walker: Node = new_parent
+	while walker != null:
+		if walker == source:
+			return _err("INVALID_PARENT",
+				"cannot duplicate into own descendant (cycle rejected)",
+				{"source_path": source_path, "parent_path": parent_path})
+		walker = walker.get_parent()
+
+	if new_name != "" and _has_reserved_chars(new_name):
+		return _err("INVALID_NODE_NAME",
+			"new_name contains reserved char(s): %s" % new_name,
+			{"new_name": new_name})
+
+	var flags := 0
+	if bool(args.get("duplicate_signals", true)):
+		flags |= Node.DUPLICATE_SIGNALS
+	if bool(args.get("duplicate_groups", true)):
+		flags |= Node.DUPLICATE_GROUPS
+	if bool(args.get("duplicate_scripts", true)):
+		flags |= Node.DUPLICATE_SCRIPTS
+
+	var clone = source.duplicate(flags)
+	if clone == null:
+		return _err("INTERNAL", "Node.duplicate returned null",
+			{"source_path": source_path})
+	if new_name != "":
+		clone.name = new_name
+	new_parent.add_child(clone)
+	# MANDATORY: owner must be scene_root on ALL descendants so the
+	# scene serializes the subtree (P2-10 invariant applied to clone).
+	_recursive_set_owner(clone, scene_root)
+
+	return {
+		"ok": true,
+		"result": {
+			"created_path": _node_path(clone, scene_root),
+			"owner_path": _node_path(scene_root, scene_root),
+			"source_path": source_path,
+			"descendant_count": _count_descendants(clone),
+		},
+		"dirty": true,
+	}
+
+
+static func _recursive_set_owner(node: Node, owner: Node) -> void:
+	if node != owner:
+		node.owner = owner
+	for child in node.get_children():
+		_recursive_set_owner(child, owner)
+
+
+static func _count_descendants(node: Node) -> int:
+	var total = 0
+	for child in node.get_children():
+		total += 1 + _count_descendants(child)
+	return total
 
 
 static func remove_from_group(args: Dictionary) -> Dictionary:

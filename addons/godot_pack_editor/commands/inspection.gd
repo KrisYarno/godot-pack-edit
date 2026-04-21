@@ -297,13 +297,20 @@ static func _walk_dir(dir_path: String, exts: Array, acc: Array, deadline_ms: in
 	return true
 
 
-# ─── list_global_classes ──────────────────────────────────────────────
+# ─── list_global_classes (P5-16: extends filter) ──────────────────────
 
-static func list_global_classes(_args: Dictionary) -> Dictionary:
+static func list_global_classes(args: Dictionary) -> Dictionary:
 	# Field is `class` not `name` in 4.6 (ProjectSettings.xml, v2.2
-	# web-Q/A correction).
+	# web-Q/A correction). P5-16: `extends` filter walks each user
+	# class's base chain to find transitive inheritance (user-to-user
+	# or user-to-engine).
+	var extends_filter = str(args.get("extends", ""))
+	var raw = ProjectSettings.get_global_class_list()
 	var classes = []
-	for cls in ProjectSettings.get_global_class_list():
+	for cls in raw:
+		if extends_filter != "":
+			if not _class_inherits(cls, extends_filter, raw):
+				continue
 		classes.append({
 			"class": cls.get("class", ""),
 			"base": cls.get("base", ""),
@@ -315,3 +322,262 @@ static func list_global_classes(_args: Dictionary) -> Dictionary:
 		"ok": true,
 		"result": {"classes": classes},
 	}
+
+
+# Walk a global-class base chain. `base` can be a user class name
+# OR an engine class name. Stops at engine roots; uses
+# ClassDB.is_parent_class for engine comparisons.
+static func _class_inherits(cls: Dictionary, target: String, all_classes: Array) -> bool:
+	var base = str(cls.get("base", ""))
+	if base == target:
+		return true
+	# Walk user-class base chain first.
+	var visited = {}
+	var current = base
+	while current != "" and not visited.has(current):
+		visited[current] = true
+		# Check if current matches target directly
+		if current == target:
+			return true
+		# Is current a user global class? Walk its base.
+		var found_user = false
+		for uc in all_classes:
+			if str(uc.get("class", "")) == current:
+				current = str(uc.get("base", ""))
+				found_user = true
+				break
+		if not found_user:
+			# current is an engine class — check ClassDB against target.
+			if ClassDB.class_exists(current) and ClassDB.is_parent_class(current, target):
+				return true
+			break
+	return false
+
+
+# ─── find_nodes (P5-04) ──────────────────────────────────────────────
+
+static func find_nodes(args: Dictionary) -> Dictionary:
+	var in_group = str(args.get("in_group", ""))
+	var class_ = str(args.get("class", ""))
+	var class_inherits = str(args.get("class_inherits", ""))
+	var script_path = _normalize_res_path(str(args.get("script_path", "")))
+	var name_pattern = str(args.get("name_pattern", ""))
+	var under_path = str(args.get("under_path", ""))
+
+	var any_filter = in_group != "" or class_ != "" or class_inherits != "" \
+			or script_path != "" or name_pattern != ""
+	if not any_filter:
+		return _error("INVALID_VALUE",
+			"at least one filter required (in_group, class, class_inherits, script_path, name_pattern)",
+			{})
+
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _error("SCENE_NOT_OPEN", "no scene open")
+
+	var start = scene_root
+	if under_path != "":
+		start = _resolve_node(under_path, scene_root)
+		if start == null:
+			return _error("NODE_NOT_FOUND", "under_path not found: %s" % under_path,
+				{"under_path": under_path})
+
+	var matches: Array = []
+	_walk_collect(start, scene_root, in_group, class_, class_inherits,
+			script_path, name_pattern, matches)
+	matches.sort()  # deterministic order
+	return {"ok": true, "result": {"matches": matches, "count": matches.size()}}
+
+
+static func _walk_collect(node: Node, root: Node, in_group: String,
+		cls: String, inh: String, spath: String, npat: String,
+		acc: Array) -> void:
+	if _node_matches(node, in_group, cls, inh, spath, npat):
+		acc.append(_node_path(node, root))
+	for child in node.get_children():
+		_walk_collect(child, root, in_group, cls, inh, spath, npat, acc)
+
+
+static func _node_matches(node: Node, in_group: String, cls: String,
+		inh: String, spath: String, npat: String) -> bool:
+	if in_group != "" and not node.is_in_group(in_group):
+		return false
+	if cls != "" and node.get_class() != cls:
+		return false
+	if inh != "" and not _node_inherits_from(node, inh):
+		return false
+	if spath != "":
+		var s = node.get_script()
+		if s == null or s.resource_path != spath:
+			return false
+	if npat != "" and not str(node.name).match(npat):
+		return false
+	return true
+
+
+static func _node_inherits_from(node: Node, target_class: String) -> bool:
+	# Engine class check first — cheapest.
+	if ClassDB.is_parent_class(node.get_class(), target_class):
+		return true
+	# User class check — walk node's script's base_script chain.
+	var s = node.get_script()
+	while s != null:
+		if _script_matches_class_name(s, target_class):
+			return true
+		s = s.get_base_script()
+	return false
+
+
+static func _script_matches_class_name(script: Script, class_name_str: String) -> bool:
+	if script == null:
+		return false
+	var sp = script.resource_path
+	for cls in ProjectSettings.get_global_class_list():
+		if str(cls.get("class", "")) == class_name_str:
+			return sp == str(cls.get("path", ""))
+	return false
+
+
+static func _normalize_res_path(p: String) -> String:
+	if p == "":
+		return ""
+	# Collapse duplicate slashes (res://a//b → res://a/b). Be careful
+	# to preserve the `res://` scheme double-slash.
+	if p.begins_with("res://"):
+		var rest = p.substr(6)
+		while rest.find("//") >= 0:
+			rest = rest.replace("//", "/")
+		p = "res://" + rest
+	# Strip trailing slash unless path is exactly res://
+	if p.length() > 6 and p.ends_with("/"):
+		p = p.substr(0, p.length() - 1)
+	return p
+
+
+# ─── find_resources (P5-05) ──────────────────────────────────────────
+
+static func find_resources(args: Dictionary) -> Dictionary:
+	var class_filter = str(args.get("class", ""))
+	var script_path = _normalize_res_path(str(args.get("script_path", "")))
+	var path_prefix = _normalize_res_path(str(args.get("path_prefix", "res://")))
+	if path_prefix == "":
+		path_prefix = "res://"
+
+	var any_filter = class_filter != "" or script_path != ""
+	if not any_filter:
+		return _error("INVALID_VALUE",
+			"at least one filter required (class or script_path)", {})
+
+	var deadline_ms = int(args.get("_deadline_ms", 0))
+	var paths: Array = []
+	if not _walk_dir(path_prefix, [".tres"], paths, deadline_ms):
+		return _error("TIMEOUT",
+			"find_resources exceeded deadline walking %s" % path_prefix,
+			{"path_prefix": path_prefix})
+	paths.sort()
+
+	# Resolve user-class target → script path once (if provided).
+	var user_class_script_path = ""
+	if class_filter != "" and not ClassDB.class_exists(class_filter):
+		for cls in ProjectSettings.get_global_class_list():
+			if str(cls.get("class", "")) == class_filter:
+				user_class_script_path = str(cls.get("path", ""))
+				break
+
+	var matches: Array = []
+	var scanned = 0
+	for p in paths:
+		scanned += 1
+		if deadline_ms > 0 and scanned % 50 == 0 and Time.get_ticks_msec() > deadline_ms:
+			return _error("TIMEOUT",
+				"find_resources exceeded deadline mid-class-check",
+				{"scanned": scanned})
+		var r = ResourceLoader.load(p, "", ResourceLoader.CACHE_MODE_REUSE)
+		if r == null:
+			continue
+		var include = true
+		if class_filter != "":
+			include = false
+			# Engine target (e.g. Resource, Texture2D)
+			if ClassDB.class_exists(class_filter) and r.get_class() == class_filter:
+				include = true
+			# Godot's is_class walks up the class hierarchy; cheaper
+			# than string-level matching when the class is an engine one.
+			elif ClassDB.class_exists(class_filter) and r.is_class(class_filter):
+				include = true
+			# User class target: compare script paths
+			elif user_class_script_path != "":
+				var s = r.get_script()
+				if s != null and s.resource_path == user_class_script_path:
+					include = true
+		if include and script_path != "":
+			var s = r.get_script()
+			if s == null or s.resource_path != script_path:
+				include = false
+		if include:
+			matches.append(p)
+
+	var result = {"matches": matches, "count": matches.size(), "scanned": scanned}
+	if scanned > 100:
+		result["warning"] = "scanned %d .tres files; consider path_prefix to scope" % scanned
+	return {"ok": true, "result": result}
+
+
+# ─── list_signals (P5-07) ────────────────────────────────────────────
+
+static func list_signals(args: Dictionary) -> Dictionary:
+	var node_path = str(args.get("node_path", ""))
+	if node_path == "":
+		return _error("INVALID_VALUE", "node_path (String) required", {})
+
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return _error("SCENE_NOT_OPEN", "no scene open")
+
+	var node = _resolve_node(node_path, scene_root)
+	if node == null:
+		return _error("NODE_NOT_FOUND", "node not found: %s" % node_path,
+			{"node_path": node_path})
+
+	var signals: Array = []
+	var sig_list = node.get_signal_list()
+	# Sort signals by name for deterministic output.
+	sig_list.sort_custom(func(a, b): return str(a.get("name", "")) < str(b.get("name", "")))
+	for sig in sig_list:
+		var sname = str(sig.get("name", ""))
+		if sname == "":
+			continue
+		var out_args: Array = []
+		for arg in sig.get("args", []):
+			out_args.append({
+				"name": str(arg.get("name", "")),
+				"type": Variants._type_name(int(arg.get("type", 0))),
+			})
+		var connections: Array = []
+		for conn in node.get_signal_connection_list(sname):
+			var callable = conn.get("callable")
+			if callable == null:
+				continue
+			var target = callable.get_object()
+			if target == null or not (target is Node):
+				continue
+			# Scene-local output only: target must be in the scene tree
+			# under scene_root. Cross-scene / autoload connections not
+			# emitted.
+			if not scene_root.is_ancestor_of(target) and target != scene_root:
+				continue
+			var flags = int(conn.get("flags", 0))
+			connections.append({
+				"target_path": _node_path(target, scene_root),
+				"method": str(callable.get_method()),
+				"persist": bool(flags & Object.CONNECT_PERSIST),
+			})
+		signals.append({
+			"name": sname,
+			"args": out_args,
+			"connections": connections,
+		})
+	return {"ok": true, "result": {
+		"path": _node_path(node, scene_root),
+		"signals": signals,
+	}}

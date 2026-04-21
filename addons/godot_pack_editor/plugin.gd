@@ -324,6 +324,12 @@ func _route_command(cmd: String, args: Dictionary) -> Dictionary:
 			return InspectionCommands.list_resources(args)
 		"list_global_classes":
 			return InspectionCommands.list_global_classes(args)
+		"find_nodes":
+			return InspectionCommands.find_nodes(args)
+		"find_resources":
+			return InspectionCommands.find_resources(args)
+		"list_signals":
+			return InspectionCommands.list_signals(args)
 		"open_scene":
 			return _cmd_open_scene_minimal(args)
 		"_debug_variant_rt":
@@ -364,6 +370,18 @@ func _route_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _dispatch_mutation(MutationCommands.set_property(args))
 		"invoke_method":
 			return _dispatch_mutation(MutationCommands.invoke_method(args))
+		"connect_signal":
+			return _dispatch_mutation(MutationCommands.connect_signal(args))
+		"disconnect_signal":
+			return _dispatch_mutation(MutationCommands.disconnect_signal(args))
+		"copy_node":
+			return _dispatch_mutation(MutationCommands.copy_node(args))
+		"close_resource":
+			return ResourceCommands.close_resource(args)
+		"flush_resource_cache":
+			return ResourceCommands.flush_resource_cache(args)
+		"_debug_resource_cache_state":
+			return ResourceCommands.debug_cache_state(args)
 		"open_resource":
 			return ResourceCommands.open_resource(args)
 		"get_resource_property":

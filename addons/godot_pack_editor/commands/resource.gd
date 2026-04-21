@@ -32,18 +32,72 @@ static func _err(type: String, message: String, detail: Dictionary = {}) -> Dict
 # command invocations the resource can be GC'd — then set_resource_property
 # mutates one instance while the next get_resource_property loads a new one.
 # Workaround: hold a strong ref here, keyed by path.
+#
+# P5-10: LRU semantics. `_loaded_order` is the MRU-ordered path list
+# (front=oldest, back=newest). On access the path is promoted to the
+# back. On overflow (size > MAX_CACHE_SIZE) the front is evicted.
 static var _loaded: Dictionary = {}
+static var _loaded_order: Array = []
+const MAX_CACHE_SIZE := 100
+
+
+# Insert-or-promote path. When cap exceeded, pop-front until within cap.
+static func _cache_touch(path: String, res: Resource) -> void:
+	if _loaded.has(path):
+		_loaded_order.erase(path)
+	_loaded[path] = res
+	_loaded_order.append(path)
+	while _loaded_order.size() > MAX_CACHE_SIZE:
+		var oldest = _loaded_order.pop_front()
+		_loaded.erase(oldest)
+
+
+# Promote existing entry to MRU end (no insert, no eviction).
+static func _cache_promote(path: String) -> void:
+	if _loaded.has(path):
+		_loaded_order.erase(path)
+		_loaded_order.append(path)
 
 
 # Get-or-load pattern used by get/set/save. open_resource replaces
 # the cache entry (force-reload). create_resource populates after save.
 static func _get_or_load(path: String) -> Resource:
 	if _loaded.has(path):
+		_cache_promote(path)
 		return _loaded[path]
 	var r = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REUSE)
 	if r != null:
-		_loaded[path] = r
+		_cache_touch(path, r)
 	return r
+
+
+# ─── P5-11: close_resource + flush_resource_cache ───────────────────
+
+static func close_resource(args: Dictionary) -> Dictionary:
+	var path = str(args.get("path", ""))
+	if path == "":
+		return _err("INVALID_VALUE", "path (String) required")
+	var was = _loaded.has(path)
+	_loaded.erase(path)
+	_loaded_order.erase(path)
+	return {"ok": true, "result": {"closed": true, "was_cached": was}}
+
+
+static func flush_resource_cache(_args: Dictionary) -> Dictionary:
+	var n = _loaded.size()
+	_loaded.clear()
+	_loaded_order.clear()
+	return {"ok": true, "result": {"flushed": true, "count": n}}
+
+
+# ─── P5-12: _debug_resource_cache_state ──────────────────────────────
+
+static func debug_cache_state(_args: Dictionary) -> Dictionary:
+	return {"ok": true, "result": {
+		"size": _loaded.size(),
+		"max": MAX_CACHE_SIZE,
+		"paths_mru": _loaded_order.duplicate(),
+	}}
 
 
 # ─── P3-01 + P3-02: open_resource ──────────────────────────────────────
@@ -82,7 +136,8 @@ static func open_resource(args: Dictionary) -> Dictionary:
 		return _err("RESOURCE_LOAD_FAILED",
 			"load returned null: %s" % path, {"path": path})
 	# Populate strong-ref cache so subsequent get/set see the same instance.
-	_loaded[path] = fresh
+	# Uses LRU touch so cap + eviction behave correctly (P5-10).
+	_cache_touch(path, fresh)
 
 	var fresh_class = fresh.get_class()
 	var class_changed = stale and cached_class != "" and cached_class != fresh_class
@@ -284,8 +339,8 @@ static func create_resource(args: Dictionary) -> Dictionary:
 
 	var res = inst as Resource
 	# Populate cache so subsequent get/set/save on this path see the
-	# same instance.
-	_loaded[save_path] = res
+	# same instance. Uses LRU touch (P5-10).
+	_cache_touch(save_path, res)
 	var err = ResourceSaver.save(res, save_path)
 	if err != OK:
 		return _err("SAVE_FAILED",
