@@ -148,19 +148,56 @@ func _cmd_batch(args: Dictionary) -> Dictionary:
     }}
 ```
 
-### Edge cases + risks
+### Edge cases + risks (codex-reviewed)
 - **Nested batch rejected** (INVALID_VALUE). Prevents recursion surprises.
-- **Batch of `quit` or `launch`**: quit in middle of batch → returns ok=true (plugin exits), subsequent cmds never run. Document as known quirk.
+- **`launch` in batch**: NOT reachable. `launch` is a wrapper-side CLI
+  verb, not a plugin dispatch case. Sub-commands only reach plugin
+  dispatcher; `launch` attempt → UNKNOWN_COMMAND.
+- **`quit` in middle of batch**: plugin's `_cmd_quit` uses
+  `call_deferred("quit")`, so the dispatcher RETURNS before quitting.
+  The batch loop sees ok=true and CONTINUES processing subsequent
+  commands. The editor then quits on the next frame, causing later
+  sub-commands to complete OR be interrupted depending on timing.
+  Document: "quit inside a batch is a footgun — place quit as a
+  SEPARATE command after the batch, not inside."
+- **`save_scene_as` inside batch**: bypasses `_dispatch_mutation`, so
+  dirty-flag semantics don't apply. save_scene_as always saves
+  regardless. Fine; documented.
 - **Mutation + read in same batch**: sync dispatcher means reads after
-  mutations see the mutation. No await needed (already validated via
-  stress test).
-- **1000-cmd cap**: safety. Real workflows fit in 100-200.
-- **Dirty flag**: each mutator in batch flips session_dirty via existing
-  `_dispatch_mutation` routing. One batch can flip the flag many times;
-  `save_scene` at end sees dirty=true and saves.
-- **Cooperative timeout**: each sub-command gets its own `_deadline_ms`
-  if passed through args. Batch-level deadline NOT supported in v1
-  (complex; caller can set per-sub).
+  mutations see the mutation. No await needed (validated by stress
+  test).
+- **1000-cmd cap**: safety + response-size control. 5000+ would bloat
+  result.json. Users chunk larger jobs into multiple batches.
+- **Per-sub-command result enrichment**: each result in the
+  `results[]` array includes `index` (0-based position in input) and
+  `cmd` (echo the sub-command name) for robust caller parsing.
+  Without these, partial_results vs position ambiguity breaks on
+  errors.
+- **Deadline propagation**: outer batch command's `_deadline_ms` (if
+  provided) is divided equally and injected into each sub-command's
+  args before dispatch. Prevents runaway batches from exceeding the
+  channel's 10s soft timeout.
+- **Dirty flag**: each mutator in batch flips session_dirty via
+  `_dispatch_mutation` routing. Readers, save_scene, save_scene_as do
+  not route through _dispatch_mutation — they manage their own state.
+- **`_batch_stopped` helper**:
+  ```gdscript
+  func _batch_stopped(failed_index: int, inner_error: Dictionary,
+      partial: Array) -> Dictionary:
+      return {"ok": false, "error": {
+          "type": "BATCH_STOPPED",
+          "message": "sub-command %d failed: %s" % [
+              failed_index, inner_error.get("error", {}).get("type", "?")],
+          "detail": {
+              "failed_index": failed_index,
+              "inner_error": inner_error.get("error", {}),
+              "partial_results": partial,
+          },
+      }}
+  ```
+  `partial_results` INCLUDES the failing sub-command's result (so
+  callers see the exact error structure). `results` for success case
+  includes ALL items in order.
 
 ### Test plan (phase-5-batch.sh)
 1. 5-command happy batch → total=5, succeeded=5
@@ -288,14 +325,38 @@ At least one filter required (same DoS reasoning).
 - Walk timeout: reuse `_deadline_ms` cooperative check from P1-09.
 - Pattern malformed: `String.match` handles gracefully; invalid patterns return no matches.
 
+### `under_path` scope limiter (codex recommendation)
+Add `under_path` to find_nodes args. When provided, walk only the
+subtree rooted at that path. Massively cheaper on large scenes.
+Default: walk full scene. `under_path` must resolve; else
+NODE_NOT_FOUND.
+
+### `find_resources` class-filter caveat (codex)
+For user classes (e.g. `class=WeaponData`), `Resource.get_class()`
+returns the ENGINE base class ("Resource"), not the user class name.
+Must compare `res.get_script().resource_path` against the user
+class's script path (via `ProjectSettings.get_global_class_list`).
+The implementation iterates filesystem resources, loads each, checks
+both `get_class()` (for engine target) and `get_script().resource_path`
+(for user target).
+
+**Cost note**: loading every .tres to check class is expensive.
+`path_prefix` should default to `res://` but callers scoping via
+prefix cut the walk significantly. Large projects: expect seconds.
+
 ### Test plan (phase-5-find.sh)
 1. `find_nodes in_group=enemies` on with_groups.tscn → [Enemy1, Enemy2]
-2. `find_nodes class=Node3D` on simple_hierarchy.tscn → all Node3D paths
+2. `find_nodes class=Node3D` on simple_hierarchy.tscn → ONLY exact
+   Node3D instances (not CharacterBody3D/MeshInstance3D subclasses).
+   `class_inherits=Node3D` returns the subclass matches.
 3. `find_nodes class_inherits=Resource` → 0 (resources aren't in scene tree)
 4. `find_nodes name_pattern=Enemy*` → glob works
 5. `find_nodes` with no filter → INVALID_VALUE
-6. `find_resources class=Resource` under res://resources → 5+ matches
-7. `find_resources` with timeout → TIMEOUT (if applicable)
+6. `find_nodes under_path=/root/Root/Player` → only Player's subtree walked
+7. `find_resources class=Resource` under res://resources → 5+ matches
+8. `find_resources class=WeaponData` → uses script_path check; finds
+   weapon_ak.tres + weapon_shotgun.tres (both scripted with WeaponData)
+9. `find_resources` with `_deadline_ms=100` on large res:// → TIMEOUT
 
 ### Effort: 1.5-2h
 
@@ -308,11 +369,21 @@ Signals are Godot's event-bus primitive. Horde-shooter pattern: autoload
 + signals (e.g., `GameEvents.enemy_killed`). Claude can't currently wire
 up signals without hand-editing .tscn text.
 
-### Critical invariant: `CONNECT_PERSIST`
-For a connection to SERIALIZE into the .tscn (required for scene-time
-wiring), must use `Object.CONNECT_PERSIST` flag. Omitting this is the
-#1 hidden footgun for this API. All our `connect_signal` calls MUST
-include this flag.
+### Scope: scene-local connections only
+**Target nodes must live in the current edited scene's tree.** Godot's
+serialized signal connections are scene-local by design; cross-scene
+and autoload targets cannot be persisted in a `.tscn`. Event-bus
+patterns (e.g., `GameEvents.enemy_killed`) use CODE-level signals at
+runtime, not serialized connections — outside this skill's surface.
+
+`target_path` must resolve via `_resolve_node` under the current
+edited scene root. Targets under `/root/<AutoloadName>` → NODE_NOT_FOUND.
+
+### Critical invariant: `Object.CONNECT_PERSIST`
+For a connection to serialize into the `.tscn`, must pass
+`Object.CONNECT_PERSIST` flag (value 2). Omitting this → connection
+works at runtime but vanishes on save. All `connect_signal` calls
+hardcode this flag — no caller opt-out.
 
 ### `list_signals` API
 ```json
@@ -408,9 +479,14 @@ static func connect_signal(args):
         return _err("SIGNAL_NOT_FOUND", ...)
     # Validate method exists on target
     if not target.has_method(method_name):
-        return _err("METHOD_NOT_FOUND", ...,
-            {"suggestions": Suggester.suggest(method_name,
-                target.get_method_list().map(func(m): m.name))})
+        # get_method_list() returns Array[Dictionary] with "name" keys;
+        # extract properly (codex M1: m.name on Dictionary is wrong).
+        var method_names: Array = []
+        for m in target.get_method_list():
+            method_names.append(m.get("name", ""))
+        return _err("METHOD_NOT_FOUND", "method not found on target",
+            {"target_path": target_path, "method": method_name,
+                "suggestions": Suggester.suggest(method_name, method_names)})
     var callable = Callable(target, method_name)
     # Check already connected
     var already = source.is_connected(signal_name, callable)
@@ -418,7 +494,8 @@ static func connect_signal(args):
         return {"ok": true, "result": {
             "connected": true, "was_already_connected": true,
         }, "dirty": false}
-    var err = source.connect(signal_name, callable, CONNECT_PERSIST)
+    # NOTE: Object.CONNECT_PERSIST, not bare CONNECT_PERSIST
+    var err = source.connect(signal_name, callable, Object.CONNECT_PERSIST)
     if err != OK:
         return _err("INTERNAL", "connect returned err=%d" % err, {...})
     return {"ok": true, "result": {
@@ -435,18 +512,33 @@ static func connect_signal(args):
 - Signal with args mismatch: Godot enforces at call-time; connection itself succeeds with any method.
 - Multiple connections between same source/signal and target/method: Godot rejects by default. We surface `was_already_connected=true`.
 
+### Fixture prerequisite
+**`test-fixture/scenes/with_signals.tscn` currently has no receiver
+methods or connections** (codex verified). Phase 5 first adds:
+- A new script `test-fixture/scripts/signal_receiver.gd` with at
+  least two methods (`_on_ready`, `_on_health_changed(new, old)`).
+- A pre-saved `.tscn` fixture with TWO nodes: one as connection
+  source (Node3D with ready signal), one as target (Node with
+  signal_receiver.gd attached).
+
+Without this fixture step, the integration tests can't pass.
+
 ### Test plan (phase-5-signals.sh)
 1. `list_signals` on Node3D → has "ready", "tree_entered", etc.
-2. Create two nodes, `connect_signal` A.ready → B._on_ready → ok=true
-3. Save scene, grep .tscn for connection line
-4. Close + reopen, `list_signals` shows persisted connection
-5. Duplicate connect → was_already_connected=true
+2. Create scene with two nodes (source = Node3D "A", target = Node "B"
+   with signal_receiver.gd). `connect_signal` A.ready → B._on_ready → ok=true
+3. Save scene, grep .tscn for `[connection signal="ready"`
+4. Close + reopen, `list_signals` shows persisted connection w/ persist=true
+5. Duplicate connect → was_already_connected=true, dirty=false
 6. Disconnect existing → was_connected=true
-7. Disconnect non-connection → was_connected=false
+7. Disconnect non-connection → was_connected=false (idempotent, dirty=false)
 8. Connect to non-existent method → METHOD_NOT_FOUND with suggestions
+   (from target.get_method_list() via m.get("name"))
 9. Connect with non-existent signal → SIGNAL_NOT_FOUND
+10. Connect to autoload target (e.g. /root/GameEvents) → NODE_NOT_FOUND
+    (autoload not under edited_scene_root, by design)
 
-### Effort: 2h
+### Effort: 2h + 30min fixture prep
 
 ---
 
@@ -647,19 +739,24 @@ user class's base chain against `ClassDB.is_parent_class`.
 ### Problem
 Append-only log grows. 1MB cap with single-rotation.
 
-### Implementation
-In `_log_unsupported`, before append:
+### Implementation (codex: prefer `DirAccess.open("user://")` on Windows)
+`rename_absolute("user://...")` is unreliable on Windows per codex;
+resolve `user://` to a concrete path via `ProjectSettings.globalize_path`
+and manipulate via `DirAccess.open("user://")`.
+
 ```gdscript
 var log_path = "user://godot-pack-unsupported.jsonl"
-if FileAccess.file_exists(log_path):
-    var f = FileAccess.open(log_path, FileAccess.READ)
-    var size = f.get_length() if f != null else 0
-    if f != null: f.close()
-    if size > MAX_LOG_SIZE:  # 1_000_000 bytes
-        var rotated = "user://godot-pack-unsupported.jsonl.1"
-        if FileAccess.file_exists(rotated):
-            DirAccess.remove_absolute(rotated)
-        DirAccess.rename_absolute(log_path, rotated)
+var rotated_path = "user://godot-pack-unsupported.jsonl.1"
+var fa = FileAccess.open(log_path, FileAccess.READ)
+var size = fa.get_length() if fa != null else 0
+if fa != null: fa.close()
+if size > MAX_LOG_SIZE:  # 1_000_000 bytes
+    var d = DirAccess.open("user://")
+    if d != null:
+        if d.file_exists("godot-pack-unsupported.jsonl.1"):
+            d.remove("godot-pack-unsupported.jsonl.1")
+        d.rename("godot-pack-unsupported.jsonl",
+                 "godot-pack-unsupported.jsonl.1")
 ```
 
 Swallow rotation failures (file lock, permission) — log the entry
@@ -724,54 +821,69 @@ if sub_prop != "":
 
 ---
 
-## §10. Open questions for codex review
+## §10. Open questions — RESOLVED after codex review
 
-1. **Batch command: rollback on error?** Currently only stop/continue.
-   Adding rollback requires every mutator to record inverse ops.
-   Substantial effort. Worth it for Phase 5 or defer?
+1. **Batch rollback**: **DEFER**. Requires every mutator to record
+   inverse ops. Substantial refactor (4-6h). Users can checkpoint
+   via `save_scene` before risky batches.
 
-2. **Batch size cap**: is 1000 right? Horde-shooter level with 200
-   enemies × 10 properties = 2000. Raise to 5000?
+2. **Batch size cap 1000**: **KEEP**. 5000 bloats result.json;
+   timeout risk grows. Users chunk larger jobs.
 
-3. **find_nodes `in_scope` limiter**: should we add `under_path` to
-   scope the walk to a subtree? Saves walk time for huge scenes.
+3. **`under_path` scope limiter**: **ADD NOW**. Saves significant
+   walk time on large scenes. Spec'd in §3.
 
-4. **Signal connection flags**: currently CONNECT_PERSIST always. Should
-   we expose other flags (CONNECT_ONE_SHOT, CONNECT_DEFERRED)? Probably
-   not — editor-time connections are always persistent by design.
+4. **Extra signal flags (ONE_SHOT, DEFERRED)**: **NO**. Editor-time
+   connections are persistent by design. Hardcode `Object.CONNECT_PERSIST`.
 
-5. **LRU cache invalidation on external edit**: if user edits a .tres
-   outside the editor while we have it cached, stale. Do we hook
-   `EditorFileSystem.resources_reimported` to invalidate? Current design:
-   explicit `open_resource` with CACHE_MODE_REPLACE forces fresh. Is
-   implicit invalidation worth the complexity?
+5. **Implicit cache invalidation**: **NO for v5**. Explicit
+   `open_resource` with CACHE_MODE_REPLACE covers the use case.
+   `resources_reimported` signal hook adds complexity without
+   clear user demand.
 
-6. **copy_node descendants**: what about node paths that exceed auto-
-   rename disambiguation (Enemy, Enemy2, Enemy3, ..., Enemy1000)?
-   Godot handles but returns unique names. Document edge.
+6. **copy_node auto-rename depth**: document only. Always return
+   the actual `created_path` with Godot's disambiguated name.
 
-7. **Error type naming**: `BATCH_STOPPED` or `SUB_COMMAND_FAILED`?
-   `SIGNAL_NOT_FOUND` — should it be a subclass of
-   `PROPERTY_NOT_FOUND`? They serve similar "thing not on the node"
-   semantic.
+7. **Error type naming**: **KEEP** `BATCH_STOPPED`,
+   **KEEP** `SIGNAL_NOT_FOUND` separate from PROPERTY_NOT_FOUND.
+   They serve different semantic spaces (signals vs properties are
+   distinct in Godot's object model).
 
-8. **Sub-resource invocation allowlist**: currently only
-   SceneReplicationConfig methods. Should add_visibility_filter on
-   MultiplayerSynchronizer itself also be allowlisted via node-level
-   invoke_method? Or strictly stay SRC-only for v1?
+8. **Sub-resource invocation allowlist**: **STAY STRICT**. Only
+   SceneReplicationConfig methods for v1. Node-level
+   `add_visibility_filter` etc. is a Phase 6 decision; widening the
+   allowlist deserves its own design cycle.
 
 ---
 
-## §11. Summary
+## §11. Summary — post codex review
 
-Phase 5 ships 8 features on ~12-15 hours of effort. Canonicalization
-gate stays invariant; no new fixture surgery required. All features
+Phase 5 ships 8 features on ~12-16 hours of effort (was 12-15, +30m
+for signal fixture prep + +1h for `find_resources` script_path
+handling). Canonicalization gate stays invariant. All features
 additive to v2.4 envelope. No breaking API changes.
+
+**Codex review verified:** Godot 4.6 APIs correct (`ClassDB`,
+`Object.CONNECT_PERSIST`, `Script.get_base_script`, `Node.duplicate`,
+`Resource.get()` returning live reference for sub-resource access).
+
+**Codex corrections applied:**
+- `_batch_stopped` helper fully defined (was handwaved)
+- `partial_results` consistency fixed (always includes the failing item)
+- `m.name` → `m.get("name", "")` in signal suggestion builder
+- Autoload scope clarified: `connect_signal` is scene-local by design
+- find_nodes test expectations fixed (exact-class semantics)
+- find_resources gets user-class script_path handling
+- log rotation uses `DirAccess.open("user://")` + relative rename
+  instead of `rename_absolute`
+- Batch sub-results include `index` + `cmd` per item
+- Outer `_deadline_ms` propagates to sub-commands proportionally
+- `with_signals.tscn` fixture needs receiver script before tests work
 
 Deferred to Phase 6: diff_scene (GDScript diff impl complexity),
 Dictionary typed round-trip (runtime typed-dict construction research),
 undo/redo (4-6h refactor with git covering 90% of use cases), async
 commands (premature).
 
-Next: codex review of this design, reality-check findings, then
-detailed dev plan (WIs + estimates + dependencies + tests).
+Next: detailed dev plan (WIs + estimates + dependencies + tests),
+reviewed by Opus sub-agent + codex before implementation starts.
