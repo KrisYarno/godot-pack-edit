@@ -196,6 +196,7 @@ func _on_state_transition(new_state: int) -> void:
 
 
 const InspectionCommands = preload("res://addons/godot_pack_editor/commands/inspection.gd")
+const Variants = preload("res://addons/godot_pack_editor/variants.gd")
 
 # Commands that are safe to run at any lifecycle state. Everything
 # else is gated on editor_idle + non-scanning (P1-20).
@@ -279,6 +280,8 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return InspectionCommands.list_global_classes(args)
 		"open_scene":
 			return _cmd_open_scene_minimal(args)
+		"_debug_variant_rt":
+			return _cmd_debug_variant_rt(args)
 		_:
 			return {
 				"ok": false,
@@ -303,6 +306,26 @@ func _gate_error(error_type: String, message: String, state_name: String) -> Dic
 			"detail": {"state": state_name},
 		},
 	}
+
+
+func _cmd_debug_variant_rt(args: Dictionary) -> Dictionary:
+	# P2-01 round-trip tester. Takes args.payload, deserializes via
+	# variants.gd, re-serializes, returns both for comparison. Debug-
+	# prefixed so it's clear this is Phase 2 test infrastructure.
+	var payload = args.get("payload", null)
+	var de = Variants.deserialize(payload)
+	if not de.ok:
+		return {"ok": false, "error": {
+			"type": "INVALID_VALUE",
+			"message": "deserialize failed: %s" % de.error,
+			"detail": {"payload": payload},
+		}}
+	var se = Variants.serialize(de.value)
+	return {"ok": true, "result": {
+		"typeof_deserialized": typeof(de.value),
+		"serialized_type": se.type,
+		"serialized_value": se.value,
+	}}
 
 
 func _cmd_open_scene_minimal(args: Dictionary) -> Dictionary:

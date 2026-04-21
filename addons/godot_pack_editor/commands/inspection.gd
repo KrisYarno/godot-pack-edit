@@ -140,12 +140,21 @@ static func get_node_info(args: Dictionary) -> Dictionary:
 	}
 
 
+const Variants = preload("res://addons/godot_pack_editor/variants.gd")
+
+
 # ─── get_property / get_properties (P1-17) ───────────────────────────
 
-# Phase 1 Variant serializer. Handles 11 common types. Unknown Variants
-# return `"type":"UNSUPPORTED"` with null value. Full 23-type round-trip
-# lands in P2-01 (variants.gd proper).
+# P2-01: delegate to variants.gd (full 23-type coverage). Retains
+# inline version below marked @deprecated for reference; inspection
+# now uses Variants.serialize() exclusively.
 static func _serialize_variant(value: Variant) -> Dictionary:
+	return Variants.serialize(value)
+
+
+# LEGACY inline serializer (Phase 1). Kept for reference only; not
+# called. Safe to remove after Phase 2 ships.
+static func _serialize_variant_legacy(value: Variant) -> Dictionary:
 	var t = typeof(value)
 	match t:
 		TYPE_NIL:
