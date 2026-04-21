@@ -244,12 +244,16 @@ const ALWAYS_ALLOWED := [
 
 
 func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
-	# Dispatcher. Lifecycle (P1-14) + Inspection (P1-15, P1-16, P1-19).
-	# More inspection (P1-17, P1-18) + open_scene-minimal (P1-15 helper).
+	# Dispatcher entry point. channel.gd binds this by name via
+	# Callable(self, "_dispatch_command") — do NOT rename.
 	#
-	# P1-20 state gates: non-diagnostic commands require editor_idle and
-	# not-scanning. Prevents hitting APIs that aren't safe at mid-boot
-	# states (e.g., get_edited_scene_root during project_loaded).
+	# Responsibilities (post P5-00 refactor):
+	#   1. Apply state gates (EDITOR_NOT_READY, PROJECT_NOT_OPEN,
+	#      EDITOR_SCANNING) for non-diagnostic commands.
+	#   2. Route to `_route_command` for the command match block.
+	#
+	# `batch` sub-dispatch calls `_route_command` directly, bypassing
+	# the gate (outer batch command already passed it once).
 
 	if not ALWAYS_ALLOWED.has(cmd):
 		# Require full startup
@@ -273,6 +277,13 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 				"EditorFileSystem is scanning; retry shortly",
 				state_machine.get_state_name())
 
+	return _route_command(cmd, args)
+
+
+func _route_command(cmd: String, args: Dictionary) -> Dictionary:
+	# Post-gate command router. Extracted from _dispatch_command in
+	# P5-00 so `batch` can re-enter the dispatcher for sub-commands
+	# without re-running the outer gate.
 	match cmd:
 		"ping":
 			return {
