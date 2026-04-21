@@ -505,15 +505,21 @@ func _mark_ready_stale() -> void:
 # ─── Channel cleanup on launch ────────────────────────────────────────
 
 func _cleanup_stale_channel_files() -> void:
-	# Per design §6.13: clean stale transient channel files on
+	# Per design §6.13 (v2.4): clean stale transient channel files on
 	# bootstrap so a wrapper doesn't send commands to a dead plugin
 	# or read stale results.
 	#
-	# NOTE: editor.log is NOT rotated here. Per P1-07 finding, the
-	# wrapper owns editor.log (it's the shell redirection target for
-	# Godot's stdout/stderr) and pre-rotates on launch. Plugin
-	# rotating editor.log mid-session races with the wrapper's open
-	# file handle on Windows and can silently fail.
+	# OWNERSHIP BOUNDARY (DO NOT VIOLATE — H3 Q/A assertion):
+	#   - `editor.log` is wrapper-owned. Wrapper pre-rotates on launch
+	#     BEFORE spawning Godot. Plugin rotating it would race with
+	#     wrapper's open file handle on Windows (silent rename failure).
+	#   - `pid` is wrapper-owned. Wrapper writes it after spawn; plugin
+	#     MUST NOT touch. If `pid` ever appears in this cleanup list,
+	#     stale-PID recovery (test group 8) and `_require_running`
+	#     both break immediately.
+	#
+	# Files listed here are transient plugin-owned state from a
+	# previous session that survived an ungraceful shutdown.
 	if channel_dir == "":
 		return
 

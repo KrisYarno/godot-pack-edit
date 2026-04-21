@@ -60,8 +60,16 @@ func stop() -> void:
 func _poll() -> void:
 	if channel_dir == "":
 		return
+	# H2: detect orphaned command.processing from a prior crashed
+	# dispatch. If one exists AND there's no command.json pending,
+	# the previous dispatch died mid-command — clean up so the
+	# next command doesn't look stuck "in-flight" to external observers.
+	var processing_path = channel_dir + "/command.processing"
 	var cmd_path = channel_dir + "/command.json"
 	if not FileAccess.file_exists(cmd_path):
+		if FileAccess.file_exists(processing_path):
+			push_warning("[godot-pack-edit/channel] orphaned command.processing detected (previous dispatch crashed); cleaning up")
+			DirAccess.remove_absolute(processing_path)
 		return
 	# P1-04 partial-write guard: if the wrapper's atomic rename is in
 	# progress (or the wrapper mistakenly writes non-atomically), the
@@ -185,11 +193,14 @@ func _handle_command(cmd_path: String) -> void:
 			err = {"type": "INTERNAL", "message": str(err)}
 		result_envelope["error"] = err
 
+	# H2: delete command.processing BEFORE result write. If result
+	# write then fails, orphan is still cleaned; next poll won't see
+	# a stale in-flight marker. Previously: delete came after result
+	# write, so a result-write failure would leave processing orphaned.
+	_delete_file("command.processing")
+
 	# Step 6: write result.json atomically
 	_write_atomic("result.json", JSON.stringify(result_envelope))
-
-	# Step 7: clear command.processing
-	_delete_file("command.processing")
 
 
 # ─── Atomic file helpers ──────────────────────────────────────────────

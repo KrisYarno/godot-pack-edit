@@ -34,6 +34,14 @@ if [ ! -x "$GODOT_PACK_GODOT_BIN" ]; then
   exit 2
 fi
 
+# Pin slug to `test-fixture` for this suite. Since the repo is a git
+# repo (since commit 0bd0c2a), resolve_slug would otherwise find the
+# repo root basename (`godot-pack-edit`) instead of the fixture dir
+# basename, which mismatches the hardcoded CHANNEL_DIR. Real-world
+# users (horde shooter, etc.) get the git-repo-name behavior they
+# want; the test just needs deterministic slug resolution.
+export GODOT_PACK_SLUG=test-fixture
+
 PASS=0
 FAIL=0
 SKIP=0
@@ -413,12 +421,31 @@ section "Slug resolution"
 
 unset GODOT_PACK_SLUG
 
-result=$(bash "$SLUG" "$FIXTURE")
-if [ "$result" = "test-fixture" ]; then
-  pass "slug basename fallback"
+# For the basename-fallback test, use a temp dir OUTSIDE any git repo
+# (the skill repo itself is now a git repo, so test-fixture would
+# resolve via git-repo detection, not basename).
+SLUG_TMP=$(mktemp -d)/no-git-project
+mkdir -p "$SLUG_TMP"
+result=$(bash "$SLUG" "$SLUG_TMP")
+expected=$(basename "$SLUG_TMP")
+if [ "$result" = "$expected" ]; then
+  pass "slug basename fallback (in non-git tmpdir)"
 else
-  fail "slug basename" "got: $result"
+  fail "slug basename" "got: $result (expected: $expected)"
 fi
+rm -rf "$(dirname "$SLUG_TMP")"
+
+# Verify git-repo detection works: fixture is inside the skill repo,
+# so slug should resolve to the repo basename.
+git_slug=$(bash "$SLUG" "$FIXTURE")
+if [ "$git_slug" = "godot-pack-edit" ]; then
+  pass "slug git-repo detection (fixture → godot-pack-edit)"
+else
+  fail "slug git-repo detection" "got: $git_slug (expected: godot-pack-edit)"
+fi
+
+# Re-pin for any downstream cleanup
+export GODOT_PACK_SLUG=test-fixture
 
 result=$(GODOT_PACK_SLUG=custom-override bash "$SLUG" "$FIXTURE")
 if [ "$result" = "custom-override" ]; then
@@ -429,8 +456,8 @@ fi
 
 TMP=$(mktemp -d)
 mkdir -p "$TMP/a" "$TMP/b"
-slug_a=$(bash "$SLUG" "$TMP/a")
-slug_b=$(bash "$SLUG" "$TMP/b")
+slug_a=$(env -u GODOT_PACK_SLUG bash "$SLUG" "$TMP/a")
+slug_b=$(env -u GODOT_PACK_SLUG bash "$SLUG" "$TMP/b")
 if [ "$slug_a" != "$slug_b" ]; then
   pass "slug collision resistance"
 else

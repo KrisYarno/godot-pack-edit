@@ -680,6 +680,25 @@ On failure:
 }
 ```
 
+**Read-side result shape (v2.4 clarification):**
+
+`get_property` returns `{path, property, type, value}` where:
+- `type` is a convenience string tag at the top level (e.g., `"int"`,
+  `"Vector3"`, `"Resource"`, `"null"`, `"UNSUPPORTED"`).
+- `value` is the §5.3-formatted data: JSON-native for primitives
+  (int/float/bool/String), or a tagged object (`{"__type": "...", ...}`)
+  for non-primitive Variants. The outer `type` is redundant with
+  `value.__type` for tagged objects — the redundancy is deliberate
+  so callers can dispatch on `type` without parsing `value`.
+
+`get_properties` batch returns `{path, properties: {name: {type, value}}}`
+using the same per-entry shape.
+
+`set_property` (Phase 2) takes `{node_path, property, value}` — no
+outer `type` required; plugin infers from the declared property type.
+Round-trip: `result.value` from `get_property` can be passed directly
+as `args.value` to `set_property`.
+
 **Reserved args + JSON nuances (v2.4):**
 
 - `_timeout_ms` (optional int in args): caller-supplied tighter

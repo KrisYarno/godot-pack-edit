@@ -95,6 +95,10 @@ _trace() {
 # send_command CHANNEL_DIR SEQ CMD ARGS_JSON TIMEOUT_SEC
 # Writes command.json atomically, polls for result.json, prints result, returns 0/1
 # Emits one wrapper-trace.jsonl line per call (P1-11).
+# H4: serializes concurrent wrapper invocations via flock on
+# command.json.lock per design §3.2. Without this, parallel
+# `godot-pack-edit ping` calls could clobber each other's
+# command.json.
 send_command() {
 	local channel_dir="$1"
 	local seq="$2"
@@ -109,6 +113,16 @@ send_command() {
 	local envelope
 	envelope=$(printf '{"seq":%d,"cmd":"%s","args":%s,"ts":"%s"}' \
 		"$seq" "$cmd" "$args_json" "$ts")
+
+	# H4: acquire single-writer flock before touching channel files.
+	# flock on the dedicated lock file (design §3.2 `command.json.lock`)
+	# serializes concurrent wrapper invocations. Timeout 30s safety
+	# net — if another wrapper holds the lock > 30s, something is
+	# wrong and we'd rather fail than hang indefinitely.
+	exec 200>"$channel_dir/command.json.lock"
+	if ! flock -x -w 30 200; then
+		die "could not acquire command.json.lock within 30s — is another wrapper stuck?"
+	fi
 
 	# Atomic write (.tmp → rename)
 	printf '%s' "$envelope" > "$channel_dir/command.json.tmp"
@@ -130,9 +144,13 @@ send_command() {
 				local duration_ms=$(( $(date +%s%3N) - start_ms ))
 				if [ "$ok" = "1" ]; then
 					_trace "$channel_dir" "$seq" "$cmd" "$duration_ms" "ok"
+					flock -u 200 2>/dev/null || true
+					exec 200>&-
 					return 0
 				else
 					_trace "$channel_dir" "$seq" "$cmd" "$duration_ms" "fail"
+					flock -u 200 2>/dev/null || true
+					exec 200>&-
 					return 1
 				fi
 			fi
@@ -141,6 +159,8 @@ send_command() {
 	done
 	local duration_ms=$(( $(date +%s%3N) - start_ms ))
 	_trace "$channel_dir" "$seq" "$cmd" "$duration_ms" "timeout"
+	flock -u 200 2>/dev/null || true
+	exec 200>&-
 	die "timeout after ${timeout_sec}s waiting for result (cmd=$cmd seq=$seq)"
 }
 
