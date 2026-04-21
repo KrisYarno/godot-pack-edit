@@ -202,6 +202,7 @@ func _on_state_transition(new_state: int) -> void:
 
 const InspectionCommands = preload("res://addons/godot_pack_editor/commands/inspection.gd")
 const MutationCommands = preload("res://addons/godot_pack_editor/commands/mutation.gd")
+const ResourceCommands = preload("res://addons/godot_pack_editor/commands/resource.gd")
 const Variants = preload("res://addons/godot_pack_editor/variants.gd")
 const Suggester = preload("res://addons/godot_pack_editor/suggester.gd")
 const Instantiate = preload("res://addons/godot_pack_editor/instantiate.gd")
@@ -336,6 +337,16 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _dispatch_mutation(MutationCommands.set_property(args))
 		"invoke_method":
 			return _dispatch_mutation(MutationCommands.invoke_method(args))
+		"open_resource":
+			return ResourceCommands.open_resource(args)
+		"get_resource_property":
+			return ResourceCommands.get_resource_property(args)
+		"set_resource_property":
+			return ResourceCommands.set_resource_property(args)
+		"save_resource":
+			return ResourceCommands.save_resource(args)
+		"create_resource":
+			return ResourceCommands.create_resource(args)
 		_:
 			return {
 				"ok": false,
