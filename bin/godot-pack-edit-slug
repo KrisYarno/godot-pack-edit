@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# godot-pack-edit-slug — resolve project slug for channel-dir naming.
+#
+# Resolution priority (matches main wrapper's resolve_slug — this
+# standalone is the single source of truth; wrapper calls it):
+#   1. $GODOT_PACK_SLUG env var (explicit override)
+#   2. git repo basename (if project is in a git worktree)
+#   3. project directory basename
+#
+# Usage:
+#   godot-pack-edit-slug                          # uses $PWD
+#   godot-pack-edit-slug /path/to/project         # uses explicit path
+#   GODOT_PACK_SLUG=foo godot-pack-edit-slug      # env override
+
+set -euo pipefail
+
+if [ -n "${GODOT_PACK_SLUG:-}" ]; then
+	printf '%s\n' "$GODOT_PACK_SLUG"
+	exit 0
+fi
+
+project="${1:-$(pwd)}"
+# Strip trailing slash (other than root "/")
+if [ "${project}" != "/" ]; then
+	project="${project%/}"
+fi
+
+if [ ! -d "$project" ]; then
+	printf 'ERROR: not a directory: %s\n' "$project" >&2
+	exit 1
+fi
+
+# Try git repo root basename
+if gitroot=$(git -C "$project" rev-parse --show-toplevel 2>/dev/null); then
+	basename "$gitroot"
+	exit 0
+fi
+
+# Fall back to project directory basename
+basename "$project"

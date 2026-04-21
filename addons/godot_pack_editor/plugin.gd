@@ -1,0 +1,524 @@
+@tool
+extends EditorPlugin
+# plugin.gd — EditorPlugin entry point for godot-pack-edit.
+#
+# Lifecycle hook correction (P1-02 test finding, supersedes the
+# web-Q/A v2.2 advice that put bootstrap in `_enable_plugin`):
+#
+#   - `_enter_tree` — fires on every editor startup when plugin is
+#     pre-enabled. THIS IS THE PRIMARY BOOTSTRAP HOOK.
+#   - `_exit_tree` — fires on editor shutdown AND on plugin toggle-off.
+#     Primary teardown.
+#   - `_enable_plugin` — fires ONLY on user toggle-on via Project
+#     Settings UI. Does NOT fire on cold editor start. Used here as a
+#     diagnostic log + to handle the toggle-on edge case.
+#   - `_disable_plugin` — fires on user toggle-off. Redundant cleanup
+#     alongside `_exit_tree` so toggle-off is safe even if `_exit_tree`
+#     misfires (Godot issues #55391, #111379).
+#
+# Cold-startup with pre-enabled plugin: `_enter_tree` fires. Cleanup
+# runs idempotently in both `_exit_tree` and `_disable_plugin`.
+
+const HEARTBEAT_INTERVAL_SEC := 1.0
+const CHANNEL_DIR_ENV := "GODOT_PACK_EDIT_CHANNEL_DIR"
+const GODOT_PACK_HOME_ENV := "GODOT_PACK_HOME"
+const GODOT_PACK_SLUG_ENV := "GODOT_PACK_SLUG"
+const DEFAULT_PACK_HOME := "~/.godot-pack"
+# Godot version the plugin is tested against (P1-06 API guard)
+const EXPECTED_GODOT_MAJOR := 4
+const EXPECTED_GODOT_MINOR := 6
+
+var channel_dir: String = ""
+var heartbeat_timer: Timer = null
+var _last_ready_state: String = "unknown"
+var _bootstrapped: bool = false
+var channel: RefCounted = null  # channel.gd instance (P1-03)
+var state_machine: RefCounted = null  # state_machine.gd instance (P1-05)
+
+
+# ─── Lifecycle hooks ──────────────────────────────────────────────────
+
+func _enter_tree() -> void:
+	# PRIMARY bootstrap. Fires on editor startup when plugin is
+	# pre-enabled, and on toggle-on (after _enable_plugin).
+	_bootstrap()
+
+
+func _exit_tree() -> void:
+	# PRIMARY teardown. Fires on editor shutdown AND on toggle-off.
+	_teardown()
+
+
+func _enable_plugin() -> void:
+	# Diagnostic hook. Fires only on user toggle-on via Project
+	# Settings UI. _enter_tree will handle the actual bootstrap
+	# immediately after.
+	print("[godot-pack-edit] _enable_plugin (user toggle)")
+
+
+func _disable_plugin() -> void:
+	# Belt-and-suspenders teardown for toggle-off edge case. Per
+	# issues #55391/#111379, `_exit_tree` may not always fire
+	# symmetrically; running teardown here ensures cleanup happens
+	# even if the engine-level tree removal misfires.
+	print("[godot-pack-edit] _disable_plugin (user toggle)")
+	_teardown()
+
+
+# ─── Bootstrap / teardown (idempotent) ────────────────────────────────
+
+func _bootstrap() -> void:
+	if _bootstrapped:
+		return
+	_bootstrapped = true
+	print("[godot-pack-edit] bootstrap: resolving channel dir")
+	_check_godot_version()
+	channel_dir = _resolve_channel_dir()
+	_ensure_dir(channel_dir)
+	print("[godot-pack-edit] channel_dir: %s" % channel_dir)
+	_cleanup_stale_channel_files()
+	_start_heartbeat()
+	_write_ready_state("plugin_loaded")
+	_start_channel()
+	_start_state_machine()
+	print("[godot-pack-edit] bootstrap complete")
+
+
+# ─── API guards (P1-06) ───────────────────────────────────────────────
+
+func _check_godot_version() -> void:
+	# Logs API_DRIFT warning if Godot version doesn't match what the
+	# plugin was tested against. Does NOT refuse to load — the user
+	# may knowingly run a later patch; we just flag the divergence.
+	var info = Engine.get_version_info()
+	var major = info.get("major", 0)
+	var minor = info.get("minor", 0)
+	var status = info.get("status", "?")
+	if major != EXPECTED_GODOT_MAJOR or minor != EXPECTED_GODOT_MINOR:
+		push_warning("[godot-pack-edit/api] API_DRIFT: plugin tested against Godot %d.%d, running %d.%d.%s — proceed with caution" % [
+			EXPECTED_GODOT_MAJOR, EXPECTED_GODOT_MINOR,
+			major, minor, info.get("patch", 0)])
+	else:
+		print("[godot-pack-edit/api] Godot %d.%d.%d-%s confirmed" % [
+			major, minor, info.get("patch", 0), status])
+
+
+func api_probe_class_method(klass: String, method: String) -> bool:
+	# Check that an engine class + method pair exists before calling it.
+	# Use this for ClassDB-registered classes (Node, Resource, etc).
+	# Returns true if probe succeeded; callers should short-circuit to
+	# INTERNAL error with API_DRIFT context on false.
+	if not ClassDB.class_exists(klass):
+		push_warning("[godot-pack-edit/api] API_DRIFT: class not found: %s" % klass)
+		return false
+	if not ClassDB.class_has_method(klass, method):
+		push_warning("[godot-pack-edit/api] API_DRIFT: %s.%s() not present in this Godot build" % [
+			klass, method])
+		return false
+	return true
+
+
+func api_probe_object_method(obj: Object, method: String) -> bool:
+	# Instance-method probe for dynamically-acquired objects (e.g.,
+	# EditorInterface.get_resource_filesystem() returning an
+	# EditorFileSystem singleton whose API may shift).
+	if obj == null:
+		push_warning("[godot-pack-edit/api] API_DRIFT: null object passed to method probe (method=%s)" % method)
+		return false
+	if not obj.has_method(method):
+		var cls = "?"
+		if obj.has_method("get_class"):
+			cls = obj.get_class()
+		push_warning("[godot-pack-edit/api] API_DRIFT: %s.%s() not present" % [cls, method])
+		return false
+	return true
+
+
+func _teardown() -> void:
+	if not _bootstrapped:
+		return
+	_bootstrapped = false
+	print("[godot-pack-edit] teardown")
+	_stop_state_machine()
+	_stop_channel()
+	_stop_heartbeat()
+	_mark_ready_stale()
+	_write_ready_state("disabled")
+	channel_dir = ""
+
+
+# ─── Channel (P1-03) ──────────────────────────────────────────────────
+
+func _start_channel() -> void:
+	if channel != null:
+		return
+	var ChannelClass = load("res://addons/godot_pack_editor/channel.gd")
+	if ChannelClass == null:
+		push_warning("[godot-pack-edit] failed to load channel.gd")
+		return
+	channel = ChannelClass.new(channel_dir, Callable(self, "_dispatch_command"))
+	channel.start(self)
+	print("[godot-pack-edit] channel polling started (50ms)")
+
+
+func _stop_channel() -> void:
+	if channel == null:
+		return
+	channel.stop()
+	channel = null
+
+
+# ─── State machine (P1-05) ────────────────────────────────────────────
+
+func _start_state_machine() -> void:
+	if state_machine != null:
+		return
+	var StateMachineClass = load("res://addons/godot_pack_editor/state_machine.gd")
+	if StateMachineClass == null:
+		push_warning("[godot-pack-edit] failed to load state_machine.gd")
+		return
+	state_machine = StateMachineClass.new(channel_dir, Callable(self, "_on_state_transition"))
+	state_machine.start(self)
+
+
+func _stop_state_machine() -> void:
+	if state_machine == null:
+		return
+	state_machine.stop()
+	state_machine = null
+
+
+func _on_state_transition(new_state: int) -> void:
+	# Map enum → string (keep string names aligned with design §3.1)
+	var names = {1: "plugin_loaded", 2: "project_loaded", 3: "scene_loaded", 4: "editor_idle"}
+	var state_name_str = names.get(new_state, "unknown")
+	_write_ready_state(state_name_str)
+
+
+const InspectionCommands = preload("res://addons/godot_pack_editor/commands/inspection.gd")
+
+# Commands that are safe to run at any lifecycle state. Everything
+# else is gated on editor_idle + non-scanning (P1-20).
+const ALWAYS_ALLOWED := ["ping", "status", "check_editor_ready", "quit"]
+
+# Phase 2 implementers: after ANY scene-tree mutation (create_node,
+# reparent, delete_node, set_property, attach_script, set_owner, etc.)
+# your command handler MUST await twice before returning:
+#
+#   await get_tree().process_frame
+#   await get_tree().process_frame
+#
+# Per Godot issue #86286: a single process_frame await is insufficient
+# for some scene-tree mutations to propagate. Two awaits is the
+# minimum-safe settle. This gates P2-09 (save barrier) + all P2
+# mutating handlers.
+
+
+func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
+	# Dispatcher. Lifecycle (P1-14) + Inspection (P1-15, P1-16, P1-19).
+	# More inspection (P1-17, P1-18) + open_scene-minimal (P1-15 helper).
+	#
+	# P1-20 state gates: non-diagnostic commands require editor_idle and
+	# not-scanning. Prevents hitting APIs that aren't safe at mid-boot
+	# states (e.g., get_edited_scene_root during project_loaded).
+
+	if not ALWAYS_ALLOWED.has(cmd):
+		# Require full startup
+		if state_machine == null:
+			return _gate_error("EDITOR_NOT_READY", "state machine not yet initialized", "unknown")
+		var state_num = state_machine.get_state()
+		if state_num < 4:  # < EDITOR_IDLE
+			return _gate_error("EDITOR_NOT_READY",
+				"editor still booting (state: %s)" % state_machine.get_state_name(),
+				state_machine.get_state_name())
+		# Require ProjectSettings populated (defensive — should always be
+		# true after editor_idle, but catch a regression cleanly)
+		if not ProjectSettings.has_setting("application/config/name"):
+			return _gate_error("PROJECT_NOT_OPEN", "ProjectSettings not populated",
+				state_machine.get_state_name())
+		# Reject mid-scan (Risk #14 / §6.9 guardrail — scanning means
+		# filesystem state is in flux)
+		var fs = EditorInterface.get_resource_filesystem()
+		if fs != null and fs.is_scanning():
+			return _gate_error("EDITOR_SCANNING",
+				"EditorFileSystem is scanning; retry shortly",
+				state_machine.get_state_name())
+
+	match cmd:
+		"ping":
+			return {
+				"ok": true,
+				"result": {
+					"pong": true,
+					"ts": Time.get_datetime_string_from_system(true),
+					"pid": OS.get_process_id(),
+				},
+			}
+		"status":
+			return _cmd_status(args)
+		"check_editor_ready":
+			return _cmd_check_editor_ready(args)
+		"quit":
+			return _cmd_quit(args)
+		"get_tree":
+			var state_name = "unknown"
+			if state_machine != null:
+				state_name = state_machine.get_state_name()
+			return InspectionCommands.get_tree(args, state_name)
+		"get_node_info":
+			return InspectionCommands.get_node_info(args)
+		"get_property":
+			return InspectionCommands.get_property(args)
+		"get_properties":
+			return InspectionCommands.get_properties(args)
+		"list_scenes":
+			return InspectionCommands.list_scenes(args)
+		"list_resources":
+			return InspectionCommands.list_resources(args)
+		"list_global_classes":
+			return InspectionCommands.list_global_classes(args)
+		"open_scene":
+			return _cmd_open_scene_minimal(args)
+		_:
+			return {
+				"ok": false,
+				"error": {
+					"type": "UNKNOWN_COMMAND",
+					"message": "Command '%s' not yet implemented (scheduled for later P1/P2/P3 work item)" % cmd,
+					"detail": {"command": cmd},
+				},
+			}
+
+
+# Minimal open_scene helper (Phase 1 testing convenience). Full
+# version with save + verification lands in P2-07. Plugin-side we just
+# call EditorInterface.open_scene_from_path; errors surface via
+# SCENE_NOT_FOUND on missing file.
+func _gate_error(error_type: String, message: String, state_name: String) -> Dictionary:
+	return {
+		"ok": false,
+		"error": {
+			"type": error_type,
+			"message": message,
+			"detail": {"state": state_name},
+		},
+	}
+
+
+func _cmd_open_scene_minimal(args: Dictionary) -> Dictionary:
+	var path = args.get("path", "")
+	if typeof(path) != TYPE_STRING or path == "":
+		return {"ok": false, "error": {"type": "INVALID_VALUE",
+			"message": "path (String) required", "detail": {}}}
+	if not FileAccess.file_exists(path):
+		return {"ok": false, "error": {"type": "SCENE_NOT_FOUND",
+			"message": "scene file not found: %s" % path,
+			"detail": {"path": path}}}
+	EditorInterface.open_scene_from_path(path)
+	# Defer a frame so EditorInterface.get_edited_scene_root() reflects
+	# the new scene on the next command.
+	return {"ok": true, "result": {"opened": path}}
+
+
+# ─── Lifecycle command handlers (P1-14) ──────────────────────────────
+
+func _cmd_status(_args: Dictionary) -> Dictionary:
+	var version_info = Engine.get_version_info()
+	var state_name = "unknown"
+	if state_machine != null:
+		state_name = state_machine.get_state_name()
+	return {
+		"ok": true,
+		"result": {
+			"slug": _resolve_slug(),
+			"pid": OS.get_process_id(),
+			"project": ProjectSettings.globalize_path("res://"),
+			"project_name": ProjectSettings.get_setting("application/config/name", ""),
+			"channel_dir": channel_dir,
+			"ready_state": state_name,
+			"godot_version": version_info.get("string", "unknown"),
+		},
+	}
+
+
+func _cmd_check_editor_ready(_args: Dictionary) -> Dictionary:
+	var fs = EditorInterface.get_resource_filesystem()
+	var scene_root = EditorInterface.get_edited_scene_root()
+	var state_name = "unknown"
+	if state_machine != null:
+		state_name = state_machine.get_state_name()
+	var scanning = false
+	if fs != null:
+		scanning = fs.is_scanning()
+	return {
+		"ok": true,
+		"result": {
+			"project_open": ProjectSettings.has_setting("application/config/name"),
+			"scene_open": scene_root != null,
+			"scanning": scanning,
+			"plugin_enabled": true,  # we're responding, so yes
+			"ready_state": state_name,
+		},
+	}
+
+
+func _cmd_quit(_args: Dictionary) -> Dictionary:
+	# Schedule shutdown AFTER the result envelope is written (channel
+	# writes result.json synchronously before this handler returns).
+	# call_deferred defers to next frame, giving the wrapper time to
+	# see result.json before the process dies.
+	print("[godot-pack-edit] quit requested via channel")
+	get_tree().call_deferred("quit")
+	return {
+		"ok": true,
+		"result": {
+			"quitting": true,
+			"pid": OS.get_process_id(),
+		},
+	}
+
+
+# ─── Channel dir resolution ───────────────────────────────────────────
+
+func _resolve_channel_dir() -> String:
+	# Priority (design §3.4):
+	#   1. GODOT_PACK_EDIT_CHANNEL_DIR (explicit override)
+	#   2. $GODOT_PACK_HOME/projects/{slug}/godot-edit-channel
+	#   3. ~/.godot-pack/projects/{slug}/godot-edit-channel (default)
+	var explicit = OS.get_environment(CHANNEL_DIR_ENV)
+	if explicit != "":
+		return _normalize_path(explicit)
+
+	var home = OS.get_environment(GODOT_PACK_HOME_ENV)
+	if home == "":
+		home = _expand_home(DEFAULT_PACK_HOME)
+
+	var slug = _resolve_slug()
+	return _normalize_path("%s/projects/%s/godot-edit-channel" % [home, slug])
+
+
+func _expand_home(path: String) -> String:
+	if not path.begins_with("~"):
+		return path
+	var home_env = OS.get_environment("HOME")
+	if home_env == "":
+		home_env = OS.get_environment("USERPROFILE")
+	if home_env == "":
+		return path  # couldn't resolve; return as-is
+	return home_env + path.substr(1)
+
+
+func _resolve_slug() -> String:
+	# Priority:
+	#   1. GODOT_PACK_SLUG env var (explicit override)
+	#   2. Project directory basename (best-effort; P1-22 ports full
+	#      godot-pack-slug for cross-skill parity)
+	var explicit = OS.get_environment(GODOT_PACK_SLUG_ENV)
+	if explicit != "":
+		return explicit
+
+	var project_path = ProjectSettings.globalize_path("res://")
+	var normalized = project_path.trim_suffix("/").trim_suffix("\\")
+	return normalized.get_file()
+
+
+func _normalize_path(path: String) -> String:
+	return path.replace("\\", "/")
+
+
+func _ensure_dir(path: String) -> void:
+	var err = DirAccess.make_dir_recursive_absolute(path)
+	if err != OK and err != ERR_ALREADY_EXISTS:
+		push_warning("[godot-pack-edit] mkdir failed for %s: err=%d" % [path, err])
+
+
+# ─── Heartbeat ────────────────────────────────────────────────────────
+
+func _start_heartbeat() -> void:
+	if heartbeat_timer != null and is_instance_valid(heartbeat_timer):
+		return
+	heartbeat_timer = Timer.new()
+	heartbeat_timer.wait_time = HEARTBEAT_INTERVAL_SEC
+	heartbeat_timer.one_shot = false
+	heartbeat_timer.autostart = true
+	heartbeat_timer.timeout.connect(_on_heartbeat)
+	add_child(heartbeat_timer)
+	_write_heartbeat()
+
+
+func _stop_heartbeat() -> void:
+	if heartbeat_timer == null:
+		return
+	if is_instance_valid(heartbeat_timer):
+		heartbeat_timer.stop()
+		heartbeat_timer.queue_free()
+	heartbeat_timer = null
+
+
+func _on_heartbeat() -> void:
+	_write_heartbeat()
+
+
+func _write_heartbeat() -> void:
+	if channel_dir == "":
+		return
+	var path = channel_dir + "/heartbeat"
+	var f = FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		push_warning("[godot-pack-edit] heartbeat open failed: %s (err=%d)" % [
+			path, FileAccess.get_open_error()])
+		return
+	var data = {
+		"pid": OS.get_process_id(),
+		"ts": Time.get_datetime_string_from_system(true),
+		"ready_state": _last_ready_state,
+	}
+	f.store_string(JSON.stringify(data))
+	f.close()
+
+
+# ─── State markers ────────────────────────────────────────────────────
+
+func _write_ready_state(state: String) -> void:
+	_last_ready_state = state
+	if channel_dir == "":
+		return
+	var path = channel_dir + "/ready.state"
+	var f = FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		push_warning("[godot-pack-edit] ready.state open failed: %s" % path)
+		return
+	f.store_string(state)
+	f.close()
+
+
+func _mark_ready_stale() -> void:
+	if channel_dir == "":
+		return
+	var ready_path = channel_dir + "/ready"
+	if FileAccess.file_exists(ready_path):
+		var err = DirAccess.remove_absolute(ready_path)
+		if err != OK:
+			push_warning("[godot-pack-edit] ready marker remove failed: err=%d" % err)
+
+
+# ─── Channel cleanup on launch ────────────────────────────────────────
+
+func _cleanup_stale_channel_files() -> void:
+	# Per design §6.13: clean stale transient channel files on
+	# bootstrap so a wrapper doesn't send commands to a dead plugin
+	# or read stale results.
+	#
+	# NOTE: editor.log is NOT rotated here. Per P1-07 finding, the
+	# wrapper owns editor.log (it's the shell redirection target for
+	# Godot's stdout/stderr) and pre-rotates on launch. Plugin
+	# rotating editor.log mid-session races with the wrapper's open
+	# file handle on Windows and can silently fail.
+	if channel_dir == "":
+		return
+
+	for name in ["ready", "ready.state", "heartbeat",
+				  "command.json", "command.processing", "result.json"]:
+		var path = channel_dir + "/" + name
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)

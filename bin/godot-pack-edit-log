@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# godot-pack-edit-log — optional telemetry / timeline logging.
+#
+# Vendored from godot-pack conventions (§3.5). Optional; wrapper-trace
+# log in P1-11 is the primary diagnostic.
+#
+# Flesh-out: deferred (optional).
+
+set -euo pipefail
+exit 0

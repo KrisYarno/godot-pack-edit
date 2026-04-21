@@ -1,0 +1,9 @@
+[gd_scene format=3]
+
+[node name="Root" type="Node3D"]
+
+[node name="Enemy1" type="Node3D" parent="." groups=["enemies", "spawned"]]
+
+[node name="Enemy2" type="Node3D" parent="." groups=["enemies"]]
+
+[node name="Pickup1" type="Node3D" parent="." groups=["pickups"]]

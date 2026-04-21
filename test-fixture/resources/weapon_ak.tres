@@ -1,0 +1,10 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/weapon_data.gd" id="1_wpn"]
+
+[resource]
+script = ExtResource("1_wpn")
+damage = 30
+fire_rate = 10.0
+weapon_name = "AK-47"
+muzzle_pos = Vector3(0, 0, -1)

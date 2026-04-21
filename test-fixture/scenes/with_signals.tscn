@@ -1,0 +1,7 @@
+[gd_scene format=3]
+
+[node name="Root" type="Node"]
+
+[node name="Emitter" type="Node" parent="."]
+
+[node name="Listener" type="Node" parent="."]

@@ -1,0 +1,33 @@
+# Godot engine cache + imports
+.godot/
+.import/
+*.import
+export_presets.cfg
+export.cfg
+
+# Runtime channel state (primarily lives in ~/.godot-pack/; safety)
+godot-edit-channel/
+
+# Test-fixture addon copies — the canonical source is at
+# addons/godot_pack_editor/. test-fixture copies are created by
+# reinstall_addon() in phase-1-inspection.sh (and manual test runs)
+# and are artifacts, not sources. Godot also generates .uid files
+# per-project which should live with each install, not the source.
+test-fixture/addons/godot_pack_editor/
+
+# Local test outputs (generated scenes, snapshots)
+test/out/
+test/actual/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor local
+*.swp
+*.swo
+*~
+
+# Python pyc (if any helper scripts use python)
+__pycache__/
+*.pyc

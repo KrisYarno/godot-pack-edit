@@ -1,0 +1,10 @@
+[gd_resource type="Resource" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/enemy_data.gd" id="1_en"]
+[ext_resource type="Resource" path="res://resources/pickup_health.tres" id="2_pickup"]
+
+[resource]
+script = ExtResource("1_en")
+health = 1
+enemy_name = "NestedRoot"
+loot = ExtResource("2_pickup")

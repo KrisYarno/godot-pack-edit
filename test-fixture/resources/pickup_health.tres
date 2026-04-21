@@ -1,0 +1,11 @@
+[gd_resource type="Resource" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/enemy_data.gd" id="1_en"]
+[ext_resource type="Resource" path="res://resources/weapon_ak.tres" id="2_wpn"]
+
+[resource]
+script = ExtResource("1_en")
+health = 25
+speed = 0.0
+enemy_name = "HealthPickup"
+loot = ExtResource("2_wpn")

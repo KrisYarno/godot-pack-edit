@@ -1,0 +1,43 @@
+{
+  "scene_file": "res://scenes/simple_hierarchy.tscn",
+  "is_dirty": false,
+  "ready_state": "editor_idle",
+  "root": {
+    "path": "/root/Root",
+    "name": "Root",
+    "class": "Node3D",
+    "script": null,
+    "groups": [],
+    "owner_path": null,
+    "children": [
+      {
+        "path": "/root/Root/Player",
+        "name": "Player",
+        "class": "CharacterBody3D",
+        "script": null,
+        "groups": [],
+        "owner_path": "/root/Root",
+        "children": [
+          {
+            "path": "/root/Root/Player/Collider",
+            "name": "Collider",
+            "class": "CollisionShape3D",
+            "script": null,
+            "groups": [],
+            "owner_path": "/root/Root",
+            "children": []
+          },
+          {
+            "path": "/root/Root/Player/Mesh",
+            "name": "Mesh",
+            "class": "MeshInstance3D",
+            "script": null,
+            "groups": [],
+            "owner_path": "/root/Root",
+            "children": []
+          }
+        ]
+      }
+    ]
+  }
+}

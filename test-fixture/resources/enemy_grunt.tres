@@ -1,0 +1,9 @@
+[gd_resource type="Resource" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/enemy_data.gd" id="1_en"]
+
+[resource]
+script = ExtResource("1_en")
+health = 50
+speed = 4.0
+enemy_name = "Grunt"

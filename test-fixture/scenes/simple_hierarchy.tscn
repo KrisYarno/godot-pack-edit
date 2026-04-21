@@ -1,0 +1,9 @@
+[gd_scene format=3]
+
+[node name="Root" type="Node3D"]
+
+[node name="Player" type="CharacterBody3D" parent="."]
+
+[node name="Collider" type="CollisionShape3D" parent="Player"]
+
+[node name="Mesh" type="MeshInstance3D" parent="Player"]

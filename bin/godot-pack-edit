@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# godot-pack-edit — CLI wrapper for the godot-pack-edit skill.
+#
+# Phase 1 scope (P1-07): launch / quit / ping / status / check-editor-ready.
+# Phase 1 inspection commands (get-tree, get-property, etc.) land in
+# P1-14 through P1-19. Phase 2+ mutating commands later.
+#
+# Env vars (per design §3.4):
+#   GODOT_PACK_GODOT_BIN           (required) Godot 4.6.x binary path
+#   GODOT_PACK_PROJECT             (default: CWD's project.godot)
+#   GODOT_PACK_HOME                (default: ~/.godot-pack)
+#   GODOT_PACK_SLUG                (default: git repo name / project basename)
+#   GODOT_PACK_EDIT_CHANNEL_DIR    (default: $GODOT_PACK_HOME/projects/{slug}/godot-edit-channel)
+#   GODOT_PACK_EDIT_READY_TIMEOUT  (default: 60)
+
+set -euo pipefail
+
+DEFAULT_READY_TIMEOUT=60
+DEFAULT_CMD_TIMEOUT=30
+
+log()  { printf '[godot-pack-edit] %s\n' "$*" >&2; }
+die()  { printf '[godot-pack-edit] ERROR: %s\n' "$*" >&2; exit 1; }
+
+# ─── Resolvers ────────────────────────────────────────────────────────
+
+posix_to_windows() {
+	# /c/foo/bar → C:/foo/bar (msys → Windows-native)
+	local path="$1"
+	if [[ "$path" =~ ^/([a-zA-Z])/(.*)$ ]]; then
+		local drive="${BASH_REMATCH[1]^^}"
+		local rest="${BASH_REMATCH[2]}"
+		printf '%s:/%s' "$drive" "$rest"
+	else
+		printf '%s' "$path"
+	fi
+}
+
+resolve_godot_bin() {
+	if [ -n "${GODOT_PACK_GODOT_BIN:-}" ]; then
+		[ -x "$GODOT_PACK_GODOT_BIN" ] || die "GODOT_PACK_GODOT_BIN not executable: $GODOT_PACK_GODOT_BIN"
+		printf '%s' "$GODOT_PACK_GODOT_BIN"
+		return
+	fi
+	if command -v godot >/dev/null 2>&1; then
+		command -v godot
+		return
+	fi
+	die "GODOT_PACK_GODOT_BIN not set and no 'godot' on PATH. Point it at a Godot 4.6.x binary."
+}
+
+resolve_project() {
+	if [ -n "${GODOT_PACK_PROJECT:-}" ]; then
+		printf '%s' "$GODOT_PACK_PROJECT"
+		return
+	fi
+	if [ -f "./project.godot" ]; then
+		pwd
+		return
+	fi
+	die "no project: set GODOT_PACK_PROJECT, pass --project PATH, or cd into a Godot project dir"
+}
+
+resolve_slug() {
+	# Delegate to bin/godot-pack-edit-slug (single source of truth per
+	# P1-22). Located next to this script.
+	local project="$1"
+	local here
+	here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+	bash "$here/godot-pack-edit-slug" "$project"
+}
+
+resolve_channel_dir() {
+	local slug="$1"
+	if [ -n "${GODOT_PACK_EDIT_CHANNEL_DIR:-}" ]; then
+		printf '%s' "$GODOT_PACK_EDIT_CHANNEL_DIR"
+		return
+	fi
+	local home="${GODOT_PACK_HOME:-$HOME/.godot-pack}"
+	printf '%s/projects/%s/godot-edit-channel' "$home" "$slug"
+}
+
+# ─── Channel I/O ──────────────────────────────────────────────────────
+
+# Append one JSONL trace line (P1-11).
+# Fields: ts (ms precision), seq, cmd, duration_ms, outcome.
+_trace() {
+	local channel_dir="$1" seq="$2" cmd="$3" duration_ms="$4" outcome="$5"
+	local ts
+	ts=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
+	printf '{"ts":"%s","seq":%s,"cmd":"%s","duration_ms":%s,"outcome":"%s"}\n' \
+		"$ts" "$seq" "$cmd" "$duration_ms" "$outcome" \
+		>> "$channel_dir/wrapper-trace.jsonl" 2>/dev/null || true
+}
+
+# send_command CHANNEL_DIR SEQ CMD ARGS_JSON TIMEOUT_SEC
+# Writes command.json atomically, polls for result.json, prints result, returns 0/1
+# Emits one wrapper-trace.jsonl line per call (P1-11).
+send_command() {
+	local channel_dir="$1"
+	local seq="$2"
+	local cmd="$3"
+	local args_json="${4:-{}}"
+	local timeout_sec="${5:-$DEFAULT_CMD_TIMEOUT}"
+
+	local ts
+	ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	local start_ms
+	start_ms=$(date +%s%3N)
+	local envelope
+	envelope=$(printf '{"seq":%d,"cmd":"%s","args":%s,"ts":"%s"}' \
+		"$seq" "$cmd" "$args_json" "$ts")
+
+	# Atomic write (.tmp → rename)
+	printf '%s' "$envelope" > "$channel_dir/command.json.tmp"
+	mv -f "$channel_dir/command.json.tmp" "$channel_dir/command.json"
+
+	# Poll for result.json with matching seq
+	local deadline=$(( $(date +%s) + timeout_sec ))
+	while [ "$(date +%s)" -lt "$deadline" ]; do
+		if [ -f "$channel_dir/result.json" ]; then
+			local result
+			result=$(cat "$channel_dir/result.json")
+			local result_seq
+			result_seq=$(printf '%s' "$result" | python -c 'import sys,json; d=json.load(sys.stdin); print(int(float(d.get("seq",-1))))' 2>/dev/null || echo -1)
+			if [ "$result_seq" = "$seq" ]; then
+				rm -f "$channel_dir/result.json"
+				printf '%s\n' "$result"
+				local ok
+				ok=$(printf '%s' "$result" | python -c 'import sys,json; d=json.load(sys.stdin); print("1" if d.get("ok") else "0")' 2>/dev/null || echo 0)
+				local duration_ms=$(( $(date +%s%3N) - start_ms ))
+				if [ "$ok" = "1" ]; then
+					_trace "$channel_dir" "$seq" "$cmd" "$duration_ms" "ok"
+					return 0
+				else
+					_trace "$channel_dir" "$seq" "$cmd" "$duration_ms" "fail"
+					return 1
+				fi
+			fi
+		fi
+		sleep 0.05
+	done
+	local duration_ms=$(( $(date +%s%3N) - start_ms ))
+	_trace "$channel_dir" "$seq" "$cmd" "$duration_ms" "timeout"
+	die "timeout after ${timeout_sec}s waiting for result (cmd=$cmd seq=$seq)"
+}
+
+next_seq() {
+	printf '%d' $(( $(date +%s%N) % 1000000 ))
+}
+
+# ─── Editor process management ────────────────────────────────────────
+
+pid_alive() {
+	local pid="$1"
+	[ -n "$pid" ] || return 1
+	kill -0 "$pid" 2>/dev/null
+}
+
+read_pid() {
+	local channel_dir="$1"
+	[ -f "$channel_dir/pid" ] || return 1
+	cat "$channel_dir/pid"
+}
+
+write_pid() {
+	local channel_dir="$1"
+	local pid="$2"
+	printf '%d' "$pid" > "$channel_dir/pid"
+}
+
+clear_pid() {
+	rm -f "$1/pid"
+}
+
+# ─── Subcommands ──────────────────────────────────────────────────────
+
+cmd_launch() {
+	local project_override="" ready_timeout=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--project) project_override="$2"; shift 2 ;;
+			--ready-timeout) ready_timeout="$2"; shift 2 ;;
+			--off-screen) shift ;;           # Phase 5; accepted, no-op for editor mode
+			--resolution) shift 2 ;;          # Phase 5; accepted, no-op for editor mode
+			*) shift ;;
+		esac
+	done
+
+	local project
+	project="${project_override:-$(resolve_project)}"
+	project=$(posix_to_windows "$project")
+	local slug
+	slug=$(resolve_slug "$project")
+	local channel_dir
+	channel_dir=$(resolve_channel_dir "$slug")
+	local godot_bin
+	godot_bin=$(resolve_godot_bin)
+	ready_timeout="${ready_timeout:-${GODOT_PACK_EDIT_READY_TIMEOUT:-$DEFAULT_READY_TIMEOUT}}"
+
+	# Already running?
+	local existing_pid
+	if existing_pid=$(read_pid "$channel_dir" 2>/dev/null) && pid_alive "$existing_pid"; then
+		log "editor already running (pid $existing_pid)"
+		printf '{"ok":true,"already_running":true,"pid":%s,"channel_dir":"%s"}\n' \
+			"$existing_pid" "$channel_dir"
+		return 0
+	fi
+	[ -f "$channel_dir/pid" ] && { log "stale pid file; cleaning"; clear_pid "$channel_dir"; }
+
+	mkdir -p "$channel_dir"
+
+	# Rotate prior editor.log (wrapper-owned; plugin no longer touches it)
+	if [ -f "$channel_dir/editor.log" ]; then
+		mv -f "$channel_dir/editor.log" "$channel_dir/editor.log.1" 2>/dev/null || rm -f "$channel_dir/editor.log"
+	fi
+
+	# Clean stale transient files (plugin also does this on bootstrap,
+	# but wrapper belt-and-suspenders for the case where a previous
+	# session crashed without plugin cleanup ever running)
+	rm -f "$channel_dir/ready" "$channel_dir/heartbeat" \
+		  "$channel_dir/command.json" "$channel_dir/command.processing" \
+		  "$channel_dir/result.json"
+
+	log "launching: $godot_bin --editor --path $project (ready-timeout ${ready_timeout}s)"
+	"$godot_bin" --editor --path "$project" >"$channel_dir/editor.log" 2>&1 &
+	local pid=$!
+	write_pid "$channel_dir" "$pid"
+	disown "$pid" 2>/dev/null || true
+
+	# Wait for ready marker
+	local deadline=$(( $(date +%s) + ready_timeout ))
+	while [ "$(date +%s)" -lt "$deadline" ]; do
+		if [ -f "$channel_dir/ready" ]; then
+			local ready_content
+			ready_content=$(cat "$channel_dir/ready")
+			printf '{"ok":true,"pid":%d,"channel_dir":"%s","ready":%s}\n' \
+				"$pid" "$channel_dir" "$ready_content"
+			return 0
+		fi
+		if ! pid_alive "$pid"; then
+			clear_pid "$channel_dir"
+			die "editor process died before ready (see $channel_dir/editor.log)"
+		fi
+		sleep 0.25
+	done
+
+	# Timeout: SIGTERM → 5s → SIGKILL (design §6.11)
+	log "ready timeout after ${ready_timeout}s; killing editor"
+	kill "$pid" 2>/dev/null || true
+	local grace_deadline=$(( $(date +%s) + 5 ))
+	while [ "$(date +%s)" -lt "$grace_deadline" ] && pid_alive "$pid"; do sleep 0.2; done
+	pid_alive "$pid" && { log "SIGKILL"; kill -9 "$pid" 2>/dev/null || true; }
+	clear_pid "$channel_dir"
+	die "editor did not reach ready within ${ready_timeout}s (log: $channel_dir/editor.log)"
+}
+
+cmd_quit() {
+	local slug
+	slug=$(resolve_slug "$(resolve_project)")
+	local channel_dir
+	channel_dir=$(resolve_channel_dir "$slug")
+
+	local pid
+	if ! pid=$(read_pid "$channel_dir" 2>/dev/null); then
+		log "no editor running (no pid file)"
+		printf '{"ok":true,"pid":null,"already_quit":true}\n'
+		return 0
+	fi
+
+	if ! pid_alive "$pid"; then
+		log "pid $pid already dead; cleaning up"
+		clear_pid "$channel_dir"
+		printf '{"ok":true,"pid":%s,"already_dead":true}\n' "$pid"
+		return 0
+	fi
+
+	log "sending SIGTERM to pid $pid"
+	kill "$pid" 2>/dev/null || true
+	local deadline=$(( $(date +%s) + 5 ))
+	while [ "$(date +%s)" -lt "$deadline" ] && pid_alive "$pid"; do sleep 0.2; done
+	if pid_alive "$pid"; then
+		log "didn't exit cleanly; SIGKILL"
+		kill -9 "$pid" 2>/dev/null || true
+	fi
+	clear_pid "$channel_dir"
+	printf '{"ok":true,"pid":%s}\n' "$pid"
+}
+
+cmd_ping() {
+	local slug
+	slug=$(resolve_slug "$(resolve_project)")
+	local channel_dir
+	channel_dir=$(resolve_channel_dir "$slug")
+	_require_running "$channel_dir"
+	local seq
+	seq=$(next_seq)
+	send_command "$channel_dir" "$seq" "ping"
+}
+
+cmd_status() {
+	local project
+	project=$(resolve_project)
+	local slug
+	slug=$(resolve_slug "$project")
+	local channel_dir
+	channel_dir=$(resolve_channel_dir "$slug")
+
+	local pid="null" running=false
+	if pid=$(read_pid "$channel_dir" 2>/dev/null) && pid_alive "$pid"; then
+		running=true
+	else
+		pid="null"
+	fi
+
+	local ready_state="unknown"
+	[ -f "$channel_dir/ready.state" ] && ready_state=$(cat "$channel_dir/ready.state")
+
+	local heartbeat_age="null"
+	if [ -f "$channel_dir/heartbeat" ]; then
+		local hb_ts now
+		hb_ts=$(stat -c %Y "$channel_dir/heartbeat" 2>/dev/null || stat -f %m "$channel_dir/heartbeat")
+		now=$(date +%s)
+		heartbeat_age=$(( now - hb_ts ))
+	fi
+
+	printf '{"slug":"%s","pid":%s,"project":"%s","channel_dir":"%s","running":%s,"ready_state":"%s","heartbeat_age_s":%s}\n' \
+		"$slug" "$pid" "$project" "$channel_dir" "$running" "$ready_state" "$heartbeat_age"
+}
+
+cmd_check_editor_ready() {
+	local slug
+	slug=$(resolve_slug "$(resolve_project)")
+	local channel_dir
+	channel_dir=$(resolve_channel_dir "$slug")
+
+	local ready_state="unknown" scene_open=false project_open=false plugin_enabled=false
+	if [ -f "$channel_dir/ready.state" ]; then
+		ready_state=$(cat "$channel_dir/ready.state")
+		project_open=true
+	fi
+	[ -f "$channel_dir/heartbeat" ] && plugin_enabled=true
+	[ "$ready_state" = "scene_loaded" ] || [ "$ready_state" = "editor_idle" ] && scene_open=true
+
+	local scanning=false
+	[ "$ready_state" != "editor_idle" ] && [ "$plugin_enabled" = "true" ] && scanning=true
+
+	printf '{"project_open":%s,"scene_open":%s,"scanning":%s,"plugin_enabled":%s,"ready_state":"%s"}\n' \
+		"$project_open" "$scene_open" "$scanning" "$plugin_enabled" "$ready_state"
+}
+
+_require_running() {
+	local channel_dir="$1"
+	local pid
+	if ! pid=$(read_pid "$channel_dir" 2>/dev/null) || ! pid_alive "$pid"; then
+		die "editor not running (try: godot-pack-edit launch)"
+	fi
+	if [ ! -f "$channel_dir/ready" ]; then
+		die "editor running but not ready yet (state: $(cat "$channel_dir/ready.state" 2>/dev/null || echo unknown))"
+	fi
+}
+
+# ─── Dispatch ─────────────────────────────────────────────────────────
+
+usage() {
+	cat <<EOF
+Usage: godot-pack-edit <subcommand> [args]
+
+Phase 1 subcommands:
+  launch [--project PATH] [--ready-timeout N]
+  quit
+  ping
+  status
+  check-editor-ready
+
+Env:
+  GODOT_PACK_GODOT_BIN    (required) Godot 4.6.x binary path
+  GODOT_PACK_PROJECT      (default: CWD/project.godot)
+  GODOT_PACK_HOME         (default: ~/.godot-pack)
+  GODOT_PACK_SLUG         (default: git repo name / basename)
+  GODOT_PACK_EDIT_CHANNEL_DIR   (default: \$GODOT_PACK_HOME/projects/\$slug/godot-edit-channel)
+  GODOT_PACK_EDIT_READY_TIMEOUT (default: 60)
+
+More in \$REPO/docs/design.md §3.4.
+EOF
+}
+
+subcommand="${1:-}"
+shift 2>/dev/null || true
+
+case "$subcommand" in
+	launch)             cmd_launch "$@" ;;
+	quit)               cmd_quit ;;
+	ping)               cmd_ping ;;
+	status)             cmd_status ;;
+	check-editor-ready) cmd_check_editor_ready ;;
+	-h|--help|help|"")  usage ;;
+	*)                  die "unknown subcommand: $subcommand (try --help)" ;;
+esac
