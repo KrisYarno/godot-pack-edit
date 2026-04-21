@@ -463,6 +463,19 @@ static func find_resources(args: Dictionary) -> Dictionary:
 	if path_prefix == "":
 		path_prefix = "res://"
 
+	# Path traversal defense — mirrors save_scene_as / attach_script / open_resource.
+	# Reject `..` segments in user-supplied path_prefix.
+	if path_prefix.begins_with("res://"):
+		for seg in path_prefix.substr(6).split("/"):
+			if seg == "..":
+				return _error("INVALID_VALUE",
+					"path_prefix cannot contain .. segments",
+					{"path_prefix": path_prefix})
+	elif path_prefix != "res://":
+		return _error("INVALID_VALUE",
+			"path_prefix must start with res://",
+			{"path_prefix": path_prefix})
+
 	var any_filter = class_filter != "" or script_path != ""
 	if not any_filter:
 		return _error("INVALID_VALUE",
@@ -554,17 +567,23 @@ static func list_signals(args: Dictionary) -> Dictionary:
 				"type": Variants._type_name(int(arg.get("type", 0))),
 			})
 		var connections: Array = []
+		var external_count = 0
 		for conn in node.get_signal_connection_list(sname):
 			var callable = conn.get("callable")
 			if callable == null:
+				external_count += 1
 				continue
 			var target = callable.get_object()
 			if target == null or not (target is Node):
+				external_count += 1
 				continue
 			# Scene-local output only: target must be in the scene tree
-			# under scene_root. Cross-scene / autoload connections not
-			# emitted.
+			# under scene_root. Cross-scene / autoload connections
+			# counted as `external_connection_count` but not emitted —
+			# they aren't serialized into the .tscn and can't be
+			# represented as node_path strings in the edited scene.
 			if not scene_root.is_ancestor_of(target) and target != scene_root:
+				external_count += 1
 				continue
 			var flags = int(conn.get("flags", 0))
 			connections.append({
@@ -576,6 +595,7 @@ static func list_signals(args: Dictionary) -> Dictionary:
 			"name": sname,
 			"args": out_args,
 			"connections": connections,
+			"external_connection_count": external_count,
 		})
 	return {"ok": true, "result": {
 		"path": _node_path(node, scene_root),

@@ -77,6 +77,15 @@ static func close_resource(args: Dictionary) -> Dictionary:
 	var path = str(args.get("path", ""))
 	if path == "":
 		return _err("INVALID_VALUE", "path (String) required")
+	# Defense-in-depth: same res:// + `..` guards as open_resource. Prevents
+	# ghost cache entries reachable via alternate spellings.
+	if not path.begins_with("res://"):
+		return _err("INVALID_VALUE", "path must start with res://",
+			{"path": path})
+	for seg in path.substr(6).split("/"):
+		if seg == "..":
+			return _err("INVALID_VALUE",
+				"path cannot contain .. segments", {"path": path})
 	var was = _loaded.has(path)
 	_loaded.erase(path)
 	_loaded_order.erase(path)

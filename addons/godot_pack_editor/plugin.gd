@@ -564,32 +564,37 @@ func _cmd_batch(args: Dictionary) -> Dictionary:
 		var sub_cmd = ""
 		var sub_args: Dictionary = {}
 		var parse_error: Dictionary = {}
+		var raw_sub_hint := ""
 
 		if typeof(sub) != TYPE_DICTIONARY:
+			# Capture a short preview of the non-dict value for debugging.
+			raw_sub_hint = str(sub).substr(0, 80)
 			parse_error = {"ok": false, "error": {
 				"type": "INVALID_VALUE",
 				"message": "sub-command at index %d must be an object" % i,
-				"detail": {"got_type": typeof(sub)},
+				"detail": {"got_type": typeof(sub), "raw": raw_sub_hint},
 			}}
 		else:
 			sub_cmd = str(sub.get("cmd", ""))
-			var sa = sub.get("args", {})
-			if typeof(sa) != TYPE_DICTIONARY:
-				parse_error = {"ok": false, "error": {
-					"type": "INVALID_VALUE",
-					"message": "sub-command %d args must be object" % i,
-					"detail": {"got_type": typeof(sa)},
-				}}
-			else:
-				sub_args = sa.duplicate(true)
-			# Reject nested batch (simplifies error aggregation +
-			# prevents recursion surprises).
-			if parse_error.is_empty() and sub_cmd == "batch":
+			# Reject nested batch FIRST — even if args shape is wrong,
+			# the primary violation is nested-batch. Caller fixing args
+			# and retrying would just hit the same rejection.
+			if sub_cmd == "batch":
 				parse_error = {"ok": false, "error": {
 					"type": "INVALID_VALUE",
 					"message": "nested batch not allowed at index %d" % i,
 					"detail": {},
 				}}
+			else:
+				var sa = sub.get("args", {})
+				if typeof(sa) != TYPE_DICTIONARY:
+					parse_error = {"ok": false, "error": {
+						"type": "INVALID_VALUE",
+						"message": "sub-command %d args must be object" % i,
+						"detail": {"got_type": typeof(sa)},
+					}}
+				else:
+					sub_args = sa.duplicate(true)
 
 		var r: Dictionary
 		if not parse_error.is_empty():
@@ -603,6 +608,8 @@ func _cmd_batch(args: Dictionary) -> Dictionary:
 			r = _route_command(sub_cmd, sub_args)
 
 		# Enrich sub-result with index + cmd for robust caller parsing.
+		# For non-dict sub-commands, cmd is "" but the raw preview is in
+		# error.detail.raw so callers can still disambiguate.
 		var enriched: Dictionary = r.duplicate(true)
 		enriched["index"] = i
 		enriched["cmd"] = sub_cmd

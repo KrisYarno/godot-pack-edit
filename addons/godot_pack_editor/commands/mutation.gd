@@ -649,14 +649,23 @@ static func invoke_method(args: Dictionary) -> Dictionary:
 	# otherwise on the node itself.
 	var ret = target.callv(method, call_args)
 	var se = Variants.serialize(ret)
+	var result_dict = {
+		"class": target_class,
+		"method": method,
+		"return_type": se.type,
+		"return_value": se.value,
+	}
+	# Persistence hint: if we mutated a saved sub-resource (has a
+	# resource_path), save_scene alone won't persist the change — the
+	# .tres reference in the scene doesn't inline the mutated state.
+	# Surface this so callers know to also run save_resource.
+	if sub_prop != "" and target is Resource:
+		var rp = (target as Resource).resource_path
+		if rp != "" and rp.begins_with("res://"):
+			result_dict["requires_save_resource"] = rp
 	return {
 		"ok": true,
-		"result": {
-			"class": target_class,
-			"method": method,
-			"return_type": se.type,
-			"return_value": se.value,
-		},
+		"result": result_dict,
 		"dirty": true,
 	}
 
@@ -864,6 +873,13 @@ static func copy_node(args: Dictionary) -> Dictionary:
 		flags |= Node.DUPLICATE_GROUPS
 	if bool(args.get("duplicate_scripts", true)):
 		flags |= Node.DUPLICATE_SCRIPTS
+	# Preserve sub-scene instance linkage when source is an instanced
+	# PackedScene (scene_file_path != ""). Without DUPLICATE_USE_INSTANTIATION
+	# the clone would be a flat copy that loses its link to the source
+	# scene, so .tscn changes to the source wouldn't propagate to copies.
+	# Default true; caller can opt out via `preserve_instance: false`.
+	if source.scene_file_path != "" and bool(args.get("preserve_instance", true)):
+		flags |= Node.DUPLICATE_USE_INSTANTIATION
 
 	var clone = source.duplicate(flags)
 	if clone == null:
@@ -872,8 +888,12 @@ static func copy_node(args: Dictionary) -> Dictionary:
 	if new_name != "":
 		clone.name = new_name
 	new_parent.add_child(clone)
-	# MANDATORY: owner must be scene_root on ALL descendants so the
-	# scene serializes the subtree (P2-10 invariant applied to clone).
+	# MANDATORY: owner must be scene_root on the clone root + all
+	# non-sub-scene descendants so the scene serializes the subtree
+	# (P2-10 invariant). For descendants that ARE instanced sub-scene
+	# roots, they keep the OUTER scene_root as owner but we do NOT
+	# descend into their internal children (those have implicit
+	# sub-scene-internal ownership that mustn't be overwritten).
 	_recursive_set_owner(clone, scene_root)
 
 	return {
@@ -888,10 +908,21 @@ static func copy_node(args: Dictionary) -> Dictionary:
 	}
 
 
+# Recursive owner-setting that stops at sub-scene instance boundaries.
+# An instanced sub-scene's root gets scene_root as its owner (so it
+# saves into the outer .tscn), but its internal children keep their
+# sub-scene-internal ownership — overwriting them would corrupt the
+# saved form (they'd serialize as first-class outer-scene nodes).
 static func _recursive_set_owner(node: Node, owner: Node) -> void:
 	if node != owner:
 		node.owner = owner
 	for child in node.get_children():
+		if child.scene_file_path != "":
+			# Sub-scene instance root: set owner, do NOT descend into
+			# its internal children.
+			if child != owner:
+				child.owner = owner
+			continue
 		_recursive_set_owner(child, owner)
 
 
