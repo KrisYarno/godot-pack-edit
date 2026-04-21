@@ -1,11 +1,11 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://bhrbd8pb6f5fd"]
 
 [sub_resource type="SceneReplicationConfig" id="cfg_1"]
 properties/0/path = NodePath(".:position")
 properties/0/spawn = true
 properties/0/replication_mode = 1
 
-[node name="Root" type="Node3D"]
+[node name="Root" type="Node3D" unique_id=102758069]
 
-[node name="Sync" type="MultiplayerSynchronizer" parent="."]
+[node name="Sync" type="MultiplayerSynchronizer" parent="." unique_id=359360195]
 replication_config = SubResource("cfg_1")

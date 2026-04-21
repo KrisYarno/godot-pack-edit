@@ -1,9 +1,12 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://vbxutdo8u3yu"]
 
-[ext_resource type="Script" path="res://scripts/test_target.gd" id="1_script"]
+[ext_resource type="Script" uid="uid://dtwja46a0v1g4" path="res://scripts/test_target.gd" id="1_script"]
 
-[node name="Root" type="Node3D"]
+[node name="Root" type="Node3D" unique_id=208063765]
 script = ExtResource("1_script")
 export_int = 99
 export_string = "scripted"
 export_vector3 = Vector3(5, 5, 5)
+export_packed_strings = PackedStringArray("a", "b")
+export_packed_int32s = PackedInt32Array(1, 2, 3)
+export_packed_float32s = PackedFloat32Array(1, 2)

@@ -1,7 +1,7 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://cer2pr0ak6rqh"]
 
-[ext_resource type="PackedScene" path="res://scenes/simple_hierarchy.tscn" id="1_sub"]
+[ext_resource type="PackedScene" uid="uid://b5q5d7shp3df6" path="res://scenes/simple_hierarchy.tscn" id="1_sub"]
 
-[node name="Root" type="Node3D"]
+[node name="Root" type="Node3D" unique_id=1852460638]
 
-[node name="Instanced" parent="." instance=ExtResource("1_sub")]
+[node name="Instanced" parent="." unique_id=1766896754 instance=ExtResource("1_sub")]

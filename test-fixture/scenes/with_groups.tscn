@@ -1,9 +1,9 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://cuqhq1tcxg12n"]
 
-[node name="Root" type="Node3D"]
+[node name="Root" type="Node3D" unique_id=482099052]
 
-[node name="Enemy1" type="Node3D" parent="." groups=["enemies", "spawned"]]
+[node name="Enemy1" type="Node3D" parent="." unique_id=1687788021 groups=["enemies", "spawned"]]
 
-[node name="Enemy2" type="Node3D" parent="." groups=["enemies"]]
+[node name="Enemy2" type="Node3D" parent="." unique_id=954415820 groups=["enemies"]]
 
-[node name="Pickup1" type="Node3D" parent="." groups=["pickups"]]
+[node name="Pickup1" type="Node3D" parent="." unique_id=1053440485 groups=["pickups"]]

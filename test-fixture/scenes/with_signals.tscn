@@ -1,7 +1,7 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://c13qpb70uj76g"]
 
-[node name="Root" type="Node"]
+[node name="Root" type="Node" unique_id=2120668828]
 
-[node name="Emitter" type="Node" parent="."]
+[node name="Emitter" type="Node" parent="." unique_id=1874466856]
 
-[node name="Listener" type="Node" parent="."]
+[node name="Listener" type="Node" parent="." unique_id=1828181976]

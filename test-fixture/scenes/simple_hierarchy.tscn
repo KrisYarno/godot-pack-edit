@@ -1,9 +1,9 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://b5q5d7shp3df6"]
 
-[node name="Root" type="Node3D"]
+[node name="Root" type="Node3D" unique_id=1305195157]
 
-[node name="Player" type="CharacterBody3D" parent="."]
+[node name="Player" type="CharacterBody3D" parent="." unique_id=1213655875]
 
-[node name="Collider" type="CollisionShape3D" parent="Player"]
+[node name="Collider" type="CollisionShape3D" parent="Player" unique_id=62521222]
 
-[node name="Mesh" type="MeshInstance3D" parent="Player"]
+[node name="Mesh" type="MeshInstance3D" parent="Player" unique_id=1595552018]
