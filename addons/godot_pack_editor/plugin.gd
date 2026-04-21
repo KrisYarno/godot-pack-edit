@@ -35,6 +35,11 @@ var _bootstrapped: bool = false
 var channel: RefCounted = null  # channel.gd instance (P1-03)
 var state_machine: RefCounted = null  # state_machine.gd instance (P1-05)
 
+# P2-03: session-dirty flag. Set by every mutator (_mark_dirty);
+# cleared on save_scene. save_scene no-ops when false so we don't
+# canonicalize scenes that weren't touched this session (§6.2).
+var session_dirty: bool = false
+
 
 # ─── Lifecycle hooks ──────────────────────────────────────────────────
 
@@ -290,6 +295,10 @@ func _dispatch_command(cmd: String, args: Dictionary) -> Dictionary:
 			return _cmd_debug_suggest_class(args)
 		"_debug_instantiate":
 			return _cmd_debug_instantiate(args)
+		"_debug_mark_dirty":
+			return _cmd_debug_mark_dirty(args)
+		"save_scene":
+			return _cmd_save_scene(args)
 		_:
 			return {
 				"ok": false,
@@ -390,6 +399,46 @@ func _cmd_debug_instantiate(args: Dictionary) -> Dictionary:
 		# Free immediately — don't leak into scene tree.
 		inst.free()
 	return {"ok": true, "result": out}
+
+
+func _mark_dirty() -> void:
+	# P2-03: called by every mutator. When set, save_scene will
+	# actually write; when clear, save_scene no-ops. Flipped back
+	# to false inside _cmd_save_scene after a successful save.
+	session_dirty = true
+
+
+func _cmd_debug_mark_dirty(_args: Dictionary) -> Dictionary:
+	# Test hook — set dirty flag without a real mutator. P2-10+
+	# tests rely on real mutators instead; this exists for P2-03
+	# infra verification only.
+	_mark_dirty()
+	return {"ok": true, "result": {"session_dirty": session_dirty}}
+
+
+func _cmd_save_scene(_args: Dictionary) -> Dictionary:
+	# P2-03 skeleton. Full version (with verification + _timeout_ms
+	# save barrier) lands in P2-08 + P2-09. This implementation
+	# handles the dirty-flag contract so session auto-save works
+	# once mutators exist.
+	var scene_root = EditorInterface.get_edited_scene_root()
+	if scene_root == null:
+		return {"ok": false, "error": {"type": "SCENE_NOT_OPEN",
+			"message": "no scene open to save", "detail": {}}}
+	var path = scene_root.scene_file_path
+	if not session_dirty:
+		return {"ok": true, "result": {
+			"saved": false,
+			"was_dirty": false,
+			"path": path,
+		}}
+	EditorInterface.save_scene()
+	session_dirty = false
+	return {"ok": true, "result": {
+		"saved": true,
+		"was_dirty": true,
+		"path": path,
+	}}
 
 
 func _cmd_open_scene_minimal(args: Dictionary) -> Dictionary:
