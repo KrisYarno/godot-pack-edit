@@ -183,5 +183,6 @@ All mutators wrap via `_dispatch_mutation` — their success returns `dirty:true
 | `phase-5-copy-node.sh` | 6 | Auto-rename, groups, cycle-reject, reopen-persist |
 | `phase-5-misc.sh` | 7 | `extends` filter, rotation (>1MB → .1), sub_resource_property (+ negative cases) |
 | `phase-5-canonicalize.sh` | 3 | P5-27 kill-switch: connect_signal, copy_node, sub_resource-invoke each ≤ threshold filtered-diff lines |
+| `phase-5-instance-scene.sh` | 11 | **P5.2-01** instance_scene happy path + override name + 7 error paths + save/reopen persist |
 
-**Total: 146 tests across 13 suites.** Every suite green on Windows 11 + Godot 4.6.2.stable.
+**Total: 157 tests across 14 suites.** Every suite green on Windows 11 + Godot 4.6.2.stable.

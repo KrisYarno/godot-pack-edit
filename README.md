@@ -9,9 +9,21 @@ Sibling of `godot-pack` (which drives the Godot **runtime**). Both
 skills can be installed simultaneously; they share the `~/.godot-pack/`
 state dir root but use distinct subdirectories.
 
+## Claude, start here
+
+If you're a Claude session arriving at a project that has this skill
+available, read **[`docs/claude-guide.md`](docs/claude-guide.md)** first.
+It's written for AI consumers: bootstrapping checklist, the command
+channel protocol (the wrapper CLI only does `launch/quit/ping/status`;
+everything else flows through a JSON file channel), variant payload
+cheatsheet, worked recipes from smoke tests, error taxonomy, known
+gotchas, and a self-check routine.
+
+For exact arg specs per command: [`docs/command-reference.md`](docs/command-reference.md).
+
 ## Status
 
-**Phases 1-5 complete.** 146/146 tests green on Windows 11 + Godot 4.6.2-stable.
+**Phases 1 through 5.2 complete.** 157/157 tests green on Windows 11 + Godot 4.6.2-stable.
 
 - **Phase 1** — read-only inspection (`get_tree`, `get_node_info`,
   `get_property`, `list_scenes`, `list_resources`, `list_global_classes`).
@@ -24,6 +36,15 @@ state dir root but use distinct subdirectories.
   Shipped 10 new commands. **`batch` throughput: ~77× faster** than
   sequential wrapper round-trips (observed 100 create_node in 223ms
   vs ~17s sequential).
+- **Phase 5.1** — post-ship QA triage. 3 parallel Opus sub-agents
+  (QA, completeness, dead-code) surfaced 35 findings; reality-checked
+  and fixed 9 real bugs + added 9 test cases.
+- **Phase 5.2** — smoke-test triage after driving a real horde-shooter
+  project. 4 bugs fixed: slug resolution divergence between wrapper
+  and plugin, `flock` unavailable on Git Bash Windows (mkdir-lock
+  fallback), new `instance_scene` command for PackedScene instancing
+  (previously no path from imported `.fbx` → scene child), pre-kill
+  diagnostic on ready-timeout. +11 regression tests.
 
 See `docs/phase-notes/` for retros on each phase. Full Phase 5 design
 doc: `docs/phase-5-design.md`. Dev plan: `docs/phase-5-dev-plan.md`.

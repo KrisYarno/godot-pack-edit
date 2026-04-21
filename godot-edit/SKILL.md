@@ -5,81 +5,60 @@ description: Drive the Godot 4.6.x editor to inspect and edit scenes/resources p
 
 # godot-edit
 
-Editor-time sibling of `/godot-run` (runtime driving). Drives Godot
-4.6.x editor as a subprocess via an EditorPlugin + file-based command
-channel.
+Scripted driver for the Godot 4.6.x editor. EditorPlugin + file-based command channel. Sibling of `/godot-run` (runtime) and `/godot-qa` (visual QA).
 
-**Status: Phase 1 MVP (in development).** Not all commands are yet
-implemented. See repo's `docs/dev-plan.md` for the build schedule.
+**Status: Production.** Phases 1–5.2 complete. 157 regression tests green. Smoke-tested against real Godot projects (horde-shooter weapon scaffolding). ~40 commands across lifecycle, inspection, scene editing, resource editing, and bulk `batch`.
 
-## Prerequisites
+## Claude, start here
 
-1. `godot-pack-edit` installed at `~/.claude/skills/godot-pack-edit/`.
-2. `setup` has been run (registers this skill).
-3. `GODOT_PACK_GODOT_BIN` environment variable points to a
-   Godot 4.6.x console executable.
-4. Target Godot project has the EditorPlugin installed. Run:
+Before running anything, read **`docs/claude-guide.md`** in this repo. It's written for future Claude sessions and covers: bootstrapping checklist, command-channel protocol (the wrapper CLI only implements `launch`/`quit`/`ping`/`status`/`check-editor-ready` — every other command goes through a JSON file channel), variant payload cheatsheet, worked recipes from the smoke tests, error taxonomy, and known gotchas that already tripped prior sessions.
+
+For exact arg specs: **`docs/command-reference.md`**.
+For design rationale: **`docs/design.md`**.
+
+## Prerequisites (60-second version)
+
+1. `GODOT_PACK_GODOT_BIN` env var points at a Godot 4.6.x editor binary (Steam/GodotSteam build if the project uses GodotSteam).
+2. Target project has the EditorPlugin installed:
    ```bash
-   bash ~/.claude/skills/godot-pack-edit/godot-edit/install-plugin.sh /path/to/project/
+   bash ~/.claude/skills/godot-pack-edit/godot-edit/install-plugin.sh <project-dir>
    ```
-5. **Closed-editor constraint:** the user's own Godot editor must be
-   closed during invocation. Third-party editor plugins that hook
-   `resource_saved`/`scene_saved` (Dialogic, GUT, custom importers)
-   should also be disabled during sessions.
+3. User's own Godot editor is closed. **Always confirm before launching** — concurrent editors race on save and corrupt `.tscn`/`.tres` files.
+4. After any update to this skill, re-run `install-plugin.sh` in each target project; the addon must match the wrapper.
 
-## Phase 1 commands (read-only inspection)
+## Command surface at a glance
 
-```bash
-# Lifecycle
-godot-pack-edit launch [--project PATH] [--ready-timeout N]
-godot-pack-edit status
-godot-pack-edit quit
+**Lifecycle (via wrapper CLI):** `launch`, `quit`, `ping`, `status`, `check-editor-ready`.
 
-# Diagnostics
-godot-pack-edit ping
-godot-pack-edit check-editor-ready
+**Inspection:** `get_tree`, `get_node_info`, `get_property`, `get_properties`, `list_scenes`, `list_resources`, `list_global_classes` (with `extends` filter), `find_nodes`, `find_resources`, `list_signals`.
 
-# Read operations
-godot-pack-edit get-tree [--scene PATH]
-godot-pack-edit get-node-info NODE_PATH
-godot-pack-edit get-property NODE_PATH PROPERTY
-godot-pack-edit get-properties NODE_PATH PROP1 [PROP2 ...]
-godot-pack-edit list-scenes
-godot-pack-edit list-resources
-godot-pack-edit list-global-classes
-```
+**Scene editing:** `open_scene`, `close_scene`, `save_scene`, `save_scene_as`, `create_node` (engine/user classes), `instance_scene` (PackedScenes — `.tscn`/`.fbx`/`.blend`/`.gltf`), `delete_node`, `rename_node`, `reparent`, `set_owner`, `attach_script`, `detach_script`, `add_to_group`, `remove_from_group`, `set_property`, `invoke_method` (allowlist-gated), `connect_signal`, `disconnect_signal`, `copy_node`.
 
-## Phase 2 commands (scene editing — coming)
+**Resource editing:** `open_resource`, `create_resource`, `get_resource_property`, `set_resource_property`, `save_resource`, `close_resource`, `flush_resource_cache`.
 
-`open_scene`, `save_scene`, `save_scene_as`, `create_node`,
-`delete_node`, `reparent`, `rename_node`, `set_property`, `set_owner`,
-`attach_script`, `detach_script`, `add_to_group`, `remove_from_group`,
-`invoke_method` (allowlisted).
-
-## Phase 3 commands (resource editing — coming)
-
-`open_resource`, `list_properties`, `set_resource_property`,
-`save_resource`, `create_resource`, `reload_resource_from_disk`.
+**Bulk:** `batch` — executes up to 1000 sub-commands in one round trip. Measured ~77× faster than sequential for create_node workloads.
 
 ## When to use
 
-- "What's the structure of the player scene?"
-- "Set `muzzle_flash_scene` on every weapon `.tres` that has it unset"
-- "Scaffold a new enemy scene with HealthComponent + TargetingComponent"
-- "Verify the scene tree matches what `player.gd` expects"
+- Scaffolding content: new weapon/enemy/item scenes from imported assets
+- Bulk property edits across many `.tres` of the same class
+- Inspection: verify a scene tree matches what a script expects
+- Signal wiring: connect/disconnect between nodes in a scene with `CONNECT_PERSIST`
+- Duplication: template-clone an existing node with groups/scripts preserved
 
 ## When NOT to use
 
-- The user's Godot editor is currently open (ask them to close first)
-- You need UI driving (menu navigation, clicking buttons) — not
-  supported; see design §2 non-goals
-- Visual shader or AnimationTree state-graph editing — not supported
-- Script editing — just use the `Edit` tool on the `.gd` file
+- User's Godot editor is open → ask them to close it first
+- UI driving (menu navigation, dialog clicks) → not supported
+- Visual shader graphs / AnimationTree state-graph editing → not supported
+- `.gd` script editing → use the `Edit` tool on the file directly (script content is plain text, editor involvement just slows it down)
 
 ## Where things live
 
 | Path | Purpose |
 |---|---|
-| `~/.claude/skills/godot-pack-edit/` | This skill's source |
-| `~/.godot-pack/projects/{slug}/godot-edit-channel/` | Runtime command channel per project |
-| `<project>/addons/godot_pack_editor/` | The EditorPlugin installed into target projects |
+| `~/.claude/skills/godot-pack-edit/` | Skill source + wrapper + tests + docs |
+| `~/.claude/skills/godot-pack-edit/docs/claude-guide.md` | **Primary AI-reader doc** — recipes, gotchas, protocol |
+| `~/.claude/skills/godot-pack-edit/docs/command-reference.md` | Authoritative arg specs per command |
+| `~/.godot-pack/projects/{slug}/godot-edit-channel/` | Runtime file channel (`command.json`, `result.json`, `heartbeat`, `pid`, `editor.log`) |
+| `<project>/addons/godot_pack_editor/` | EditorPlugin installed into each target project |
