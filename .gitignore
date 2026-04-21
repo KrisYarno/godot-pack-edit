@@ -31,3 +31,4 @@ Thumbs.db
 # Python pyc (if any helper scripts use python)
 __pycache__/
 *.pyc
+test-fixture/scripts/*.gd.uid
