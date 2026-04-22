@@ -215,20 +215,57 @@ true                                                // → bool
 {"__type": "Vector3i", "x": 1, "y": 2, "z": 3}
 {"__type": "Vector4", "x": 1, "y": 2, "z": 3, "w": 4}
 {"__type": "Color", "r": 0.2, "g": 0.5, "b": 1.0, "a": 1.0}
-{"__type": "Rect2", "position": {"x":0,"y":0}, "size": {"x":10,"y":10}}
-{"__type": "AABB", "position": {...}, "size": {...}}
-{"__type": "Transform2D", "origin": {...}, "x": {...}, "y": {...}}
-{"__type": "Transform3D", "origin": {...}, "basis": {...}}
-{"__type": "Basis", "x": {...}, "y": {...}, "z": {...}}
 {"__type": "Quaternion", "x": 0, "y": 0, "z": 0, "w": 1}
 {"__type": "NodePath", "path": ".:scale"}
 {"__type": "Resource", "resource_path": "res://path/to.tres"}
 {"__type": "PackedStringArray", "values": ["a","b","c"]}
 {"__type": "PackedInt32Array", "values": [1,2,3]}
 {"__type": "PackedFloat32Array", "values": [1.0,2.0]}
-{"__type": "PackedVector2Array", "values": [{"x":0,"y":0}, ...]}
-{"__type": "PackedVector3Array", "values": [{"x":0,"y":0,"z":0}, ...]}
-{"__type": "PackedColorArray", "values": [{"r":0,"g":0,"b":0,"a":1}, ...]}
+```
+
+**Composite types — inner values MUST carry their own `__type` tag.** The
+deserializer calls itself recursively on each inner field, so a bare
+`{"x":1,"y":2}` under `origin` is rejected with `INVALID_VALUE:
+deserialize failed: invalid Transform3D inner`. This asymmetry bit a
+prior session; the exact shape per composite type:
+
+```json
+// Rect2, AABB — inner position/size must be tagged Vector2/Vector3
+{"__type": "Rect2",
+ "position": {"__type":"Vector2","x":0,"y":0},
+ "size":     {"__type":"Vector2","x":10,"y":10}}
+{"__type": "AABB",
+ "position": {"__type":"Vector3","x":0,"y":0,"z":0},
+ "size":     {"__type":"Vector3","x":10,"y":10,"z":10}}
+
+// Basis — three tagged Vector3 columns
+{"__type": "Basis",
+ "x": {"__type":"Vector3","x":1,"y":0,"z":0},
+ "y": {"__type":"Vector3","x":0,"y":1,"z":0},
+ "z": {"__type":"Vector3","x":0,"y":0,"z":1}}
+
+// Transform2D — origin + two axis Vector2s, all tagged
+{"__type": "Transform2D",
+ "origin": {"__type":"Vector2","x":0,"y":0},
+ "x":      {"__type":"Vector2","x":1,"y":0},
+ "y":      {"__type":"Vector2","x":0,"y":1}}
+
+// Transform3D — tagged Vector3 origin + tagged Basis
+{"__type": "Transform3D",
+ "origin": {"__type":"Vector3","x":0,"y":0,"z":0},
+ "basis":  {"__type":"Basis",
+   "x": {"__type":"Vector3","x":1,"y":0,"z":0},
+   "y": {"__type":"Vector3","x":0,"y":1,"z":0},
+   "z": {"__type":"Vector3","x":0,"y":0,"z":1}}}
+
+// Packed*Array of composite elements — each value element is tagged
+{"__type": "PackedVector2Array", "values": [
+   {"__type":"Vector2","x":0,"y":0},
+   {"__type":"Vector2","x":1,"y":1}]}
+{"__type": "PackedVector3Array", "values": [
+   {"__type":"Vector3","x":0,"y":0,"z":0}, ...]}
+{"__type": "PackedColorArray", "values": [
+   {"__type":"Color","r":0,"g":0,"b":0,"a":1}, ...]}
 ```
 
 **Enums** (e.g. WeaponData.FireMode, category, damage_type) can be passed as either the integer value (`{"value": 1}`) or the string name (`{"value": "RANGED"}`). The dispatcher handles both.
@@ -327,6 +364,23 @@ If the project uses the GodotSteam module, pointing `GODOT_PACK_GODOT_BIN` at st
 ### 9.12 Inline `SubResource` ↔ `ExtResource` conversion is automatic
 
 When you `set_property` on a node and pass a `{"__type":"Resource","resource_path":"res://..."}`, the editor serializes as `ExtResource(...)` on save. Orphan `[sub_resource]` blocks are pruned by Godot automatically. This is how you swap an inline sub-resource for a reference to an external `.tres` — just set the property and save.
+
+### 9.13 Composite variant payloads need nested `__type` tags
+
+The serialize/deserialize contract is asymmetric: serialize output strips
+inner `__type` tags for brevity (so `Transform3D.origin` reads as
+`{"x":0,"y":0,"z":0}`), but **deserialize requires the tags** — the
+recursive `_deserialize_tagged` call on each inner field won't accept an
+untagged dict. A bare `{"x":1,"y":2}` under `origin` produces
+`INVALID_VALUE: deserialize failed: invalid Transform3D inner`.
+
+Affects every composite type that contains typed inner fields:
+`Transform3D`, `Transform2D`, `Basis`, `Rect2`, `AABB`, and the
+`PackedVector2Array` / `PackedVector3Array` / `PackedColorArray`
+elements. See §6 for the exact shapes. **When in doubt, round-trip:**
+call `get_property`, pretty-print the result, re-tag inner fields with
+their `__type`, and send that back. The inner types are always the ones
+you'd guess (`Vector2`/`Vector3`/`Basis`/`Color`).
 
 ## 10. Where this fits in the Godot sprint loop
 
