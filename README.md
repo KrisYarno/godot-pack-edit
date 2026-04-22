@@ -50,71 +50,68 @@ See `docs/phase-notes/` for retros on each phase. Full Phase 5 design
 doc: `docs/phase-5-design.md`. Dev plan: `docs/phase-5-dev-plan.md`.
 Command reference: `docs/command-reference.md`.
 
-## Install
+## Install — 30 seconds
+
+**Requirements:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Godot 4.6.x](https://godotengine.org/download) (use the `_console.exe` variant on Windows so stdout/stderr are visible), [Git](https://git-scm.com/), Bash (Git Bash on Windows, native on macOS/Linux), Python 3. If your Godot project uses the [GodotSteam](https://codeberg.org/godotsteam/godotsteam) module, download the GodotSteam-enabled Godot editor instead of stock Godot — stock Godot can't parse GodotSteam autoloads and will fail to reach ready.
+
+### One-paste install (recommended)
+
+Open Claude Code and paste this. Claude clones, registers the skill, and prints the next step.
+
+> Install godot-pack-edit: run **`git clone https://github.com/krisyarno/godot-pack-edit.git ~/.claude/skills/godot-pack-edit && cd ~/.claude/skills/godot-pack-edit && ./setup`**. Then tell me to set `GODOT_PACK_GODOT_BIN` in my shell profile pointing at my Godot 4.6.x binary (console variant on Windows), and tell me to run `bash ~/.claude/skills/godot-pack-edit/godot-edit/install-plugin.sh <my-godot-project>` for each Godot project I want this skill to drive. After that, confirm the install by reading `~/.claude/skills/godot-pack-edit/docs/claude-guide.md` so you know how to use it.
+
+### Manual install
 
 ```bash
-# 1. Clone this repo to ~/.claude/skills/godot-pack-edit/
-git clone https://github.com/.../godot-pack-edit ~/.claude/skills/godot-pack-edit
+# 1. Clone to ~/.claude/skills/godot-pack-edit/
+git clone https://github.com/krisyarno/godot-pack-edit.git ~/.claude/skills/godot-pack-edit
 
-# 2. Register the /godot-edit skill + CLI
+# 2. Register the /godot-edit skill with Claude Code
 cd ~/.claude/skills/godot-pack-edit
 ./setup
 
-# 3. Point at your Godot binary (in your shell profile, e.g. ~/.bashrc)
-export GODOT_PACK_GODOT_BIN="/c/path/to/Godot_v4.6.2-stable_win64.exe"
+# 3. Point GODOT_PACK_GODOT_BIN at your Godot binary. Add to ~/.bashrc (or
+#    ~/.zshrc on macOS):
+export GODOT_PACK_GODOT_BIN="/c/path/to/Godot_v4.6.2-stable_win64_console.exe"
+# For GodotSteam projects, use the GodotSteam editor build instead:
+# export GODOT_PACK_GODOT_BIN="/c/path/to/godotsteam.462.editor.win64.console.exe"
 
-# 4. In each target Godot project, install the EditorPlugin
-bash godot-edit/install-plugin.sh /path/to/your-game-project/
+# 4. In each target Godot project, install the EditorPlugin (one-time, per project).
+#    Re-run after every skill update — the addon is copied into the project.
+bash ~/.claude/skills/godot-pack-edit/godot-edit/install-plugin.sh /path/to/your-game-project/
 ```
 
-## Usage (CLI)
+### Verify
 
 ```bash
-cd /path/to/your-godot-project
+cd /path/to/your-game-project
+~/.claude/skills/godot-pack-edit/bin/godot-pack-edit launch --ready-timeout 120
+~/.claude/skills/godot-pack-edit/bin/godot-pack-edit ping
+# expect: {"ok":true,"result":{"pong":true,...}}
+~/.claude/skills/godot-pack-edit/bin/godot-pack-edit quit
+```
 
-# Launch the editor and wait until ready
-godot-pack-edit launch --ready-timeout 30
+**First launch on a fresh project can take several minutes** while Godot imports assets. Subsequent launches are seconds. Use `--ready-timeout 600` if you hit a timeout the first time.
 
-# Inspect
-godot-pack-edit get-tree
-godot-pack-edit get-node-info /root/Main/Player
-godot-pack-edit get-property /root/Main/Player position
+Full install reference incl. per-OS notes and troubleshooting: **[`docs/INSTALL.md`](docs/INSTALL.md)**.
 
-# Edit scene
-godot-pack-edit open-scene res://scenes/level1.tscn
-godot-pack-edit create-node /root/Main Node3D --name Spawner
-godot-pack-edit set-property /root/Main/Spawner position vector3:0,10,0
-godot-pack-edit attach-script /root/Main/Spawner res://scripts/spawner.gd
-godot-pack-edit add-to-group /root/Main/Spawner spawners
-godot-pack-edit save-scene
+## Usage
 
-# Edit resource
-godot-pack-edit open-resource res://data/weapon_ak.tres
-godot-pack-edit set-resource-property res://data/weapon_ak.tres damage 45
-godot-pack-edit save-resource res://data/weapon_ak.tres
+The wrapper CLI has five subcommands — lifecycle only:
 
-# Phase 5 commands
-godot-pack-edit find-nodes --in-group enemies
-godot-pack-edit find-nodes --class-inherits CharacterBody3D --under-path /root/Main/Spawners
-godot-pack-edit find-resources --class WeaponData --path-prefix res://weapons/
-godot-pack-edit list-signals /root/Main/Player
-godot-pack-edit connect-signal /root/Main/Player health_changed /root/Main/UI _on_health_changed
-godot-pack-edit disconnect-signal /root/Main/Player health_changed /root/Main/UI _on_health_changed
-godot-pack-edit copy-node /root/Main/TemplateEnemy /root/Main --new-name Enemy_2
-godot-pack-edit list-global-classes --extends Resource
-godot-pack-edit close-resource res://data/weapon_ak.tres
-godot-pack-edit flush-resource-cache
-
-# Batch for speed (~77× faster than sequential)
-godot-pack-edit batch --file batch.json   # where batch.json holds {"commands":[...]}
-
-# Done
+```bash
+godot-pack-edit launch [--project PATH] [--ready-timeout N]
+godot-pack-edit ping                    # liveness probe
+godot-pack-edit status                  # editor state snapshot
+godot-pack-edit check-editor-ready      # readiness gate
 godot-pack-edit quit
 ```
 
-**Deadline convention**: pass `--timeout-ms N` to bound any command.
-The plugin injects `_deadline_ms` (absolute wall-clock) into args;
-batch propagates this unchanged to sub-commands.
+**Every editing command** (`open_scene`, `create_node`, `instance_scene`, `set_property`, `connect_signal`, `batch`, etc. — ~40 total) flows through a JSON file channel, not the CLI. Future Claude sessions driving this skill should read **[`docs/claude-guide.md`](docs/claude-guide.md)** first — it covers the channel protocol, variant payload shapes, canonical recipes, and known gotchas.
+
+For exact argument specs: **[`docs/command-reference.md`](docs/command-reference.md)**.
+
+**Deadline convention**: pass `_deadline_ms` (absolute wall-clock ms from `Time.get_ticks_msec()`) inside any command's `args` to bound execution. `batch` propagates this unchanged into each sub-command.
 
 ## Usage (from Claude Code)
 

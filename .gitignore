@@ -31,4 +31,14 @@ Thumbs.db
 # Python pyc (if any helper scripts use python)
 __pycache__/
 *.pyc
-test-fixture/scripts/*.gd.uid
+
+# Local logs + editor/IDE junk
+*.log
+.vscode/
+.idea/
+*.bak
+
+# NOTE: test-fixture/scripts/*.gd.uid is INTENTIONALLY tracked — fixture
+# UIDs must be stable across fresh clones so regression tests don't drift
+# the first time a new contributor opens the editor. (Earlier revisions
+# of this file ignored them; that drift has been corrected.)

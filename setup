@@ -27,8 +27,19 @@ die() { printf '[godot-pack-edit setup] ERROR: %s\n' "$*" >&2; exit 1; }
 # ─── Prereq check ─────────────────────────────────────────────────────
 
 log "checking prerequisites..."
-command -v git >/dev/null 2>&1 || die "git not on PATH"
-command -v bash >/dev/null 2>&1 || die "bash not on PATH"
+command -v git >/dev/null 2>&1 || die "git not on PATH — install https://git-scm.com/"
+command -v bash >/dev/null 2>&1 || die "bash not on PATH (on Windows, use Git Bash)"
+
+# Python 3 — required by godot-edit/install-plugin.sh to parse project.godot.
+# Cascade matches the wrapper scripts: python3 → python → py -3.
+if ! command -v python3 >/dev/null 2>&1 \
+  && ! command -v python >/dev/null 2>&1 \
+  && ! command -v py >/dev/null 2>&1; then
+	warn "python3 not detected (tried python3, python, py)."
+	warn "  install-plugin.sh needs it to parse project.godot. Install from"
+	warn "  https://www.python.org/downloads/ (or Microsoft Store on Windows)"
+	warn "  and re-run this setup if you plan to install the plugin."
+fi
 
 # ─── Make scripts executable ──────────────────────────────────────────
 
